@@ -1,0 +1,12 @@
+use_default_settings: true
+
+server:
+  # Лимитер включён (требование плана).
+  limiter: true
+  image_proxy: false
+
+search:
+  formats: [html, json]
+
+# Движки — встроенные (use_default_settings: true), без переопределений.
+# Секрет берётся из переменной окружения SEARXNG_SECRET (docker-compose.yml).

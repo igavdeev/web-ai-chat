@@ -1,0 +1,132 @@
+name: web-ai-chat
+
+# Минимальное ядро: Open WebUI + PostgreSQL/pgvector + Valkey + SearXNG.
+# Запуск ручной (restart: no). Все контейнеры на NUMA-узле 1 (CPU 8-15,24-31),
+# чтобы не конкурировать с GPU и моделью на узле 0.
+
+services:
+  postgres:
+    image: pgvector/pgvector:${PGVECTOR_VERSION:-1.0.0-pg19}
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-webui}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-openwebui}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  valkey:
+    image: valkey/valkey:${VALKEY_VERSION:-9-alpine}
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a $${REDIS_PASSWORD} ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  searxng:
+    image: docker.io/searxng/searxng:${SEARXNG_VERSION:-latest}
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    environment:
+      SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-http://searxng:8080/}
+      SEARXNG_SECRET: ${SEARXNG_SECRET}
+    volumes:
+      - ./config/searxng:/etc/searxng
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  llm-relay:
+    # Ретранслятор к llama-роутеру на хосте (этап 4). Роутер слушает только
+    # 127.0.0.1:9931 и отклоняет чужой Host-заголовок, поэтому nginx в
+    # host-сети слушает адрес docker0 172.17.0.1:9931 — именно в него внутри
+    # контейнеров резолвится host.docker.internal — и подменяет Host при
+    # пересылке (relay/nginx.conf). В LAN наружу не торчит.
+    build: ./relay
+    restart: no
+    cpuset: "8-15,24-31"
+    network_mode: host
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 172.17.0.1 9931 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  open-webui:
+    # Образ закреплён по дайджесту (решение этапа 14): тег `main` — движущийся,
+    # обновления OWUI могут менять поведение. Обновление — через OWUI_IMAGE в .env
+    # либо правкой этой строки; данные в томах, смена образа историю не затрагивает.
+    image: ${OWUI_IMAGE:-ghcr.io/open-webui/open-webui@sha256:f910de1a833329094ae470cf4dafadebd11dbc597e18a40023e6dc1ae551edd6}
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # → 172.17.0.1; роутер на 127.0.0.1:9931 — через llm-relay (этап 4)
+    depends_on:
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+      searxng: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:3000:8080"  # Caddy на хосте проксирует сюда из https://192.168.10.10
+    env_file: .env
+    volumes:
+      - ./data/openwebui:/app/backend/data
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+  ai:
+    driver: bridge

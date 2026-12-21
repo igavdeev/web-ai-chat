@@ -1,0 +1,102 @@
+# RUNBOOK: Open WebUI + локальная модель
+
+Рабочий каталог: `~/Projects/web-ai-chat`. Фактическая сборка описана в `docs/ARCHITECTURE.md`,
+история решений и этапов — в `PLAN.md`.
+
+## 1. Запуск и остановка
+
+Запуск ручной (`restart: no` у всех сервисов — после перезагрузки хоста стек сам не поднимется).
+
+```bash
+cd ~/Projects/web-ai-chat
+docker compose up -d              # запуск; open-webui ждёт healthy у postgres/valkey/searxng (~20–60 с)
+docker compose ps                 # healthcheck-статусы всех 5 сервисов
+docker compose logs -f open-webui # логи веб-части
+docker compose down               # остановка (данные в ./data сохраняются)
+```
+
+Полный цикл `down` → `up` историю не теряет (проверено этапом 5).
+
+Зависимость от llama-роутера: чат отвечает только пока роутер `~/Projects/llama.cpp-launcher`
+запущен и слушает `127.0.0.1:9931`. Стек от его отсутствия не падает, но запросы к модели
+вернут ошибку. `llm-relay` (nginx в host-сети) нужно поднимать вместе со стеком — он входит
+в compose.
+
+## 2. Доступ
+
+- Браузер: `https://192.168.10.10` (Caddy на хосте → `127.0.0.1:3000` → контейнер).
+  Сертификат самоподписанный (`/etc/caddy/llama-cert.pem`, действует до 19.11.2027) —
+  браузер покажет предупреждение, пока корень не добавлен в доверенные.
+- Прямой локальный адрес: `http://127.0.0.1:3000` (только с хоста, привязка к loopback).
+- Админ-API для скриптов: заголовок `Authorization: Bearer $OWUI_API_KEY` (значение в `.env`).
+  Пример: `curl -sk -H "Authorization: Bearer $(grep ^OWUI_API_KEY .env | cut -d= -f2)" https://192.168.10.10/api/v1/chats/`
+
+## 3. Бэкап
+
+Что сохранять (всё лежит в каталоге проекта):
+
+| Что | Зачем |
+|---|---|
+| `pg_dump` базы `openwebui` | история чатов, пользователи, настройки, API-ключи |
+| `data/openwebui/` (~889 МБ, в основном кэш эмбеддинг-модели `all-MiniLM-L6-v2`) | загруженные файлы + офлайн-модель; при `OFFLINE_MODE=true` без неё RAG не заработает |
+| `.env` (chmod 600) | секреты и значения окружения |
+| `config/searxng/` | настройки поиска |
+| `docker-compose.yml`, `relay/`, `docs/`, `PLAN.md` | описание сборки |
+
+Разовый снимок:
+
+```bash
+cd ~/Projects/web-ai-chat
+mkdir -p backups/$(date +%F)
+docker compose exec -T postgres pg_dump -U webui -d openwebui \
+  | gzip > backups/$(date +%F)/openwebui.sql.gz
+tar -czf backups/$(date +%F)/openwebui-data.tar.gz -C data openwebui
+cp .env config/searxng/settings.yml backups/$(date +%F)/
+```
+
+Проверка бэкапа (выполнена 2026-12-21, этап 9): дамп развёрнут в отдельную базу
+`openwebui_restore_test`, число строк `chat`/`chat_message`/`user`/`config` совпало с рабочей
+(2/4/1/433), содержимое сообщений (включая ответ этапа 7, ~53 КБ) восстановлено без потерь.
+Тестовая база удалена. Рекомендуемая периодичность: pg_dump — ежедневно (дамп сжатый ~1 МБ),
+`data/openwebui` — при изменении загруженных файлов.
+
+## 4. Восстановление
+
+1. Поднять postgres: `docker compose up -d postgres` (остальное не нужно до проверки БД).
+2. Создать базу и залить дамп:
+
+```bash
+docker compose exec -T postgres psql -U webui -d postgres \
+  -c "CREATE DATABASE openwebui OWNER webui;"
+gunzip -c backups/<дата>/openwebui.sql.gz \
+  | docker compose exec -T postgres psql -U webui -d openwebui -v ON_ERROR_STOP=1
+```
+
+3. Вернуть каталоги: `data/openwebui` (распаковать `openwebui-data.tar.gz` в `data/`),
+   `.env`, `config/searxng/`.
+4. `docker compose up -d` — стек поднимется на восстановленных данных.
+
+Valkey (`data/redis`) в восстановлении не участвует: это кэш и WebSocket-шина,
+при потере содержимого просто пересоздаётся.
+
+## 5. Troubleshooting
+
+| Симптом | Действие |
+|---|---|
+| `docker compose ps` — контейнер не healthy | `docker compose logs <сервис>`; у postgres/valkey/searxng есть healthcheck, у open-webui `start_period: 60s` — подождать минуту после чистого старта |
+| Чат отвечает ошибкой подключения к модели | Проверить роутер: `curl -s http://127.0.0.1:9931/v1/models`; затем relay: `docker compose exec open-webui python3 -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:9931/v1/models').read()[:200])"` |
+| В чате нет инструментов поиска/анализа | В БД должно быть `web.search.enable=true` (админка → Настройки → Веб-поиск); модель должна поддерживать tool calling |
+| Модель в чате сменилась не на ту / долгий первый ответ | Смена модели в выпадающем списке = выгрузка/загрузка роутером (минуты, сброс кэша промптов). Вернуть активную модель вручную; учесть, что роутер общий с CLI-сессиями |
+| Загрузка аудио/видео не транскрибируется | Конвейер включён (этап 12): в БД `audio.stt.supported_content_types = ["audio/*", "video/*"]`, whisper-модель `small` лежит в `data/openwebui/cache/whisper/models`. Если не транскрибируется — проверить эти значения в таблице `config` и наличие каталога модели. Учтите: для mp4 при `video_input=true` приоритет у кадрового пути (модель видит кадры), транскрипт внедряется для mkv/mp3 и других нетипичных для vision контейнеров |
+| Ошибка вида «HF_HUB_OFFLINE» / модель не скачана | Контейнер работает в `OFFLINE_MODE=true` и в интернет не выйдет: файлы нужно положить в `data/openwebui/cache/` на хосте заранее |
+| Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
+| Нужно сбросить пароль администратора | Через БД: `UPDATE "user" SET role='admin' WHERE email='…'` либо пересоздать первого пользователя при `ENABLE_SIGNUP=true` (временно, потом вернуть `false`) |
+
+## 6. Полезные команды
+
+```bash
+docker compose exec postgres psql -U webui -d openwebui          # psql в обёртке
+docker compose exec valkey valkey-cli --no-auth-warning -a "$REDIS_PASSWORD" info keyspace
+curl -sk https://192.168.10.10/healthz                            # живость через Caddy
+docker compose exec open-webui du -sh /app/backend/data/*         # размер томов изнутри
+```
