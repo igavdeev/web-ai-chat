@@ -93,12 +93,17 @@ docker compose exec -T tts python3 -c "import urllib.request; print(urllib.reque
   (`<sha256>.mp3` + `.json`) и сам его не чистит. Вручную:
 
 ```bash
-docker compose exec -T open-webui rm -rf /app/backend/data/cache/audio/speech
+docker compose exec -T open-webui sh -c 'rm -rf /app/backend/data/cache/audio/speech && mkdir -p /app/backend/data/cache/audio/speech'
 ```
 
-  Файлы принадлежат root (создал контейнер OWUI) — удаление только через
-  контейнер, с хоста без sudo не получится. Кэш генерируется заново по мере
-  прослушивания; удаление безопасно.
+  **Важно:** каталог обязательно пересоздавать после удаления — он создаётся
+  только при старте контейнера OWUI (`SPEECH_CACHE_DIR.mkdir` на уровне модуля,
+  `routers/audio/__init__.py:79`). Если удалить каталог на живом контейнере,
+  озвучивание сломается до перезапуска с ошибкой ffmpeg `Error opening output
+  ...: No such file or directory` (регрессия обнаружена 2026-12-22 при живой
+  проверке UI после приёмки этапа 28). Файлы принадлежат root (создал контейнер
+  OWUI) — удаление только через контейнер, с хоста без sudo не получится. Кэш
+  генерируется заново по мере прослушивания; удаление файлов безопасно.
 
 ## 5. Бэкап
 
@@ -175,7 +180,7 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | docling не healthy / документы не читаются | Первый старт до ~90 с; `docker compose logs docling`. В БД должно быть `rag.content_extraction_engine=docling`. Текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI, не Docling |
 | Генерация документов не срабатывает | Проверить живость: `curl -s http://127.0.0.1:8090/health`; `docker compose logs docgen`; регистрация MCP-сервера в БД: `docker compose exec postgres psql -U webui -d openwebui -c "SELECT value FROM config WHERE key='tool_server.connections';"` |
 | Ссылка `/gen/...` отдаёт 403 | Ссылка просрочена (24 ч) или изменён `DOCGEN_SIGNING_KEY` — перегенерировать файл вызовом инструмента в чате (раздел 3) |
-| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверить `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui` |
+| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверить `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui`. Если в логах ffmpeg `Error opening output ... No such file or directory` — удалён каталог кэша речи, пересоздать `mkdir -p` (раздел 4) |
 | Транскрипт не на русском / язык определён неверно | В окружении open-webui должен быть `WHISPER_LANGUAGE=ru` (читается при импорте — правка env требует `docker compose up -d --force-recreate open-webui`); проверить: `docker compose exec open-webui printenv WHISPER_LANGUAGE` |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | Нужно сбросить пароль администратора | Через БД: `UPDATE "user" SET role='admin' WHERE email='…'` либо пересоздать первого пользователя при `ENABLE_SIGNUP=true` (временно, потом вернуть `false`) |
