@@ -9,8 +9,8 @@
 
 ```bash
 cd ~/Projects/web-ai-chat
-docker compose up -d              # запуск; open-webui ждёт healthy у postgres/valkey/searxng (~20–60 с)
-docker compose ps                 # healthcheck-статусы всех 5 сервисов
+docker compose up -d              # запуск; open-webui ждёт healthy у postgres/valkey/searxng/docling (~20–60 с, docling — до ~90 с)
+docker compose ps                 # healthcheck-статусы всех 7 сервисов
 docker compose logs -f open-webui # логи веб-части
 docker compose down               # остановка (данные в ./data сохраняются)
 ```
@@ -31,7 +31,32 @@ docker compose down               # остановка (данные в ./data �
 - Админ-API для скриптов: заголовок `Authorization: Bearer $OWUI_API_KEY` (значение в `.env`).
   Пример: `curl -sk -H "Authorization: Bearer $(grep ^OWUI_API_KEY .env | cut -d= -f2)" https://192.168.10.10/api/v1/chats/`
 
-## 3. Бэкап
+## 3. Песочница docgen (генерация документов)
+
+- Сборка и обновление образа:
+
+```bash
+cd ~/Projects/web-ai-chat
+docker compose build docgen && docker compose up -d docgen
+```
+
+  Образ `web-ai-chat-docgen:1.0` собирается из `./apps/docgen`; зависимости
+  закреплены в `requirements.lock.txt`, интернет на этапе выполнения не нужен.
+
+- Ссылки на скачивание живут 24 ч (`exp` в URL). После смены `DOCGEN_SIGNING_KEY`
+  в `.env` старые ссылки становятся недействительны (403); файл нужно
+  перегенерировать повторным вызовом инструмента в чате.
+
+- Чистка `data/gen`: автоматическая — раз в час удаляются файлы старше 24 ч.
+  Вручную: `rm data/gen/<файл>` либо `find data/gen -type f -mmin +1440 -delete`.
+  В каталоге только результаты генерации, пользовательские файлы сюда не ложатся.
+
+- Регистрация MCP-сервера живёт в БД (таблица `config`, ключ `tool_server.connections`)
+  и восстанавливается из pg_dump — повторная регистрация не нужна.
+
+- Живость: `curl -s http://127.0.0.1:8090/health`.
+
+## 4. Бэкап
 
 Что сохранять (всё лежит в каталоге проекта):
 
@@ -41,7 +66,10 @@ docker compose down               # остановка (данные в ./data �
 | `data/openwebui/` (~889 МБ, в основном кэш эмбеддинг-модели `all-MiniLM-L6-v2`) | загруженные файлы + офлайн-модель; при `OFFLINE_MODE=true` без неё RAG не заработает |
 | `.env` (chmod 600) | секреты и значения окружения |
 | `config/searxng/` | настройки поиска |
-| `docker-compose.yml`, `relay/`, `docs/`, `PLAN.md` | описание сборки |
+| `docker-compose.yml`, `apps/` (relay + docgen), `docs/`, `PLAN.md` | описание сборки |
+
+Каталог `data/gen/` (сгенерированные документы) в копию не включается: файлы
+временные, живут 24 ч (автоочистка, раздел 3).
 
 Разовый снимок:
 
@@ -54,13 +82,22 @@ tar -czf backups/$(date +%F)/openwebui-data.tar.gz -C data openwebui
 cp .env config/searxng/settings.yml backups/$(date +%F)/
 ```
 
+Если `tar` падает с «Отказано в доступе» на файлах внутри `data/openwebui/cache/` —
+часть кэша HF-моделей скачал контейнер от root (права 600, хосту не читается).
+Проверка: `find data/openwebui ! -readable -type f`. Обход без sudo — выдать права
+через контейнер OWUI (он работает от root):
+
+```bash
+docker compose exec -T open-webui chmod a+r /app/backend/data/cache/<путь-из-вывода-find>
+```
+
 Проверка бэкапа (выполнена 2026-12-21, этап 9): дамп развёрнут в отдельную базу
 `openwebui_restore_test`, число строк `chat`/`chat_message`/`user`/`config` совпало с рабочей
 (2/4/1/433), содержимое сообщений (включая ответ этапа 7, ~53 КБ) восстановлено без потерь.
 Тестовая база удалена. Рекомендуемая периодичность: pg_dump — ежедневно (дамп сжатый ~1 МБ),
 `data/openwebui` — при изменении загруженных файлов.
 
-## 4. Восстановление
+## 5. Восстановление
 
 1. Поднять postgres: `docker compose up -d postgres` (остальное не нужно до проверки БД).
 2. Создать базу и залить дамп:
@@ -79,7 +116,7 @@ gunzip -c backups/<дата>/openwebui.sql.gz \
 Valkey (`data/redis`) в восстановлении не участвует: это кэш и WebSocket-шина,
 при потере содержимого просто пересоздаётся.
 
-## 5. Troubleshooting
+## 6. Troubleshooting
 
 | Симптом | Действие |
 |---|---|
@@ -89,14 +126,19 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | Модель в чате сменилась не на ту / долгий первый ответ | Смена модели в выпадающем списке = выгрузка/загрузка роутером (минуты, сброс кэша промптов). Вернуть активную модель вручную; учесть, что роутер общий с CLI-сессиями |
 | Загрузка аудио/видео не транскрибируется | Конвейер включён (этап 12): в БД `audio.stt.supported_content_types = ["audio/*", "video/*"]`, whisper-модель `small` лежит в `data/openwebui/cache/whisper/models`. Если не транскрибируется — проверить эти значения в таблице `config` и наличие каталога модели. Учтите: для mp4 при `video_input=true` приоритет у кадрового пути (модель видит кадры), транскрипт внедряется для mkv/mp3 и других нетипичных для vision контейнеров |
 | Ошибка вида «HF_HUB_OFFLINE» / модель не скачана | Контейнер работает в `OFFLINE_MODE=true` и в интернет не выйдет: файлы нужно положить в `data/openwebui/cache/` на хосте заранее |
+| docling не healthy / документы не читаются | Первый старт до ~90 с; `docker compose logs docling`. В БД должно быть `rag.content_extraction_engine=docling`. Текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI, не Docling |
+| Генерация документов не срабатывает | Проверить живость: `curl -s http://127.0.0.1:8090/health`; `docker compose logs docgen`; регистрация MCP-сервера в БД: `docker compose exec postgres psql -U webui -d openwebui -c "SELECT value FROM config WHERE key='tool_server.connections';"` |
+| Ссылка `/gen/...` отдаёт 403 | Ссылка просрочена (24 ч) или изменён `DOCGEN_SIGNING_KEY` — перегенерировать файл вызовом инструмента в чате (раздел 3) |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | Нужно сбросить пароль администратора | Через БД: `UPDATE "user" SET role='admin' WHERE email='…'` либо пересоздать первого пользователя при `ENABLE_SIGNUP=true` (временно, потом вернуть `false`) |
 
-## 6. Полезные команды
+## 7. Полезные команды
 
 ```bash
 docker compose exec postgres psql -U webui -d openwebui          # psql в обёртке
 docker compose exec valkey valkey-cli --no-auth-warning -a "$REDIS_PASSWORD" info keyspace
 curl -sk https://192.168.10.10/healthz                            # живость через Caddy
+curl -s http://127.0.0.1:8090/health                              # живость docgen
+ls -la data/gen/                                                  # сгенерированные файлы
 docker compose exec open-webui du -sh /app/backend/data/*         # размер томов изнутри
 ```

@@ -1,6 +1,8 @@
 name: web-ai-chat
 
-# Минимальное ядро: Open WebUI + PostgreSQL/pgvector + Valkey + SearXNG.
+# Минимальное ядро: Open WebUI + PostgreSQL/pgvector + Valkey + SearXNG
+# + Docling (конвертер документов, этап 17) + docgen (песочница генерации
+# документов, этап 18).
 # Запуск ручной (restart: no). Все контейнеры на NUMA-узле 1 (CPU 8-15,24-31),
 # чтобы не конкурировать с GPU и моделью на узле 0.
 
@@ -79,8 +81,9 @@ services:
     # 127.0.0.1:9931 и отклоняет чужой Host-заголовок, поэтому nginx в
     # host-сети слушает адрес docker0 172.17.0.1:9931 — именно в него внутри
     # контейнеров резолвится host.docker.internal — и подменяет Host при
-    # пересылке (relay/nginx.conf). В LAN наружу не торчит.
-    build: ./relay
+    # пересылке (apps/relay/nginx.conf). В LAN наружу не торчит.
+    build: ./apps/relay
+    image: web-ai-chat-llm-relay:1.0
     restart: no
     cpuset: "8-15,24-31"
     network_mode: host
@@ -96,11 +99,79 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  docling:
+    # Конвертер документов в Markdown (этап 17): при rag.content_extraction_engine=docling
+    # Open WebUI (DoclingLoader) шлёт сюда docx/xlsx/pptx/pdf через
+    # /v1/convert/file/async. Текст (.txt/.log/.csv/.yaml и т.п.) через Docling
+    # не идёт — OWUI читает их встроенным загрузчиком. Образ закреплён релизным
+    # тегом версии (закрепление по дайджесту этапа 17 заменено 2026-12-21);
+    # обновление — через DOCLING_VERSION в .env. Модели Docling:
+    # DOCLING_SERVE_ARTIFACTS_PATH=/opt/app-root/src/.cache/docling/models.
+    # Наружу не публикуется — доступен только из сети ai по имени docling:5001
+    # (это значение по умолчанию у DOCLING_SERVER_URL в Open WebUI).
+    image: ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/health', timeout=5)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  docgen:
+    # Песочница генерации документов (этап 18): FastAPI + MCP-сервер
+    # (Streamable HTTP, эндпоинт /mcp); инструменты генерации документов
+    # (create_docx, create_xlsx, create_pptx, create_pdf, export_txt) —
+    # этап 19. Изоляция: только сеть ai; публикация на loopback 127.0.0.1:8090
+    # для Caddy; cap_drop ALL; корневая файловая система только для чтения;
+    # рабочая область — tmpfs; доступа в интернет нет (все зависимости
+    # запечены в образ при сборке). Образ собирается локально и закрепляется
+    # по ID образа (см. запись этапа 18 в PLAN.md и requirements.lock.txt).
+    # Сгенерированные файлы — в ./data/gen на хосте, отдача через
+    # GET /gen/<файл>?exp=<unix>&token=<HMAC-SHA256> (ключ — DOCGEN_SIGNING_KEY).
+    build: ./apps/docgen
+    image: web-ai-chat-docgen:1.0
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    ports:
+      - "127.0.0.1:8090:8090"  # Caddy на хосте проксирует сюда /gen/* (нужно отдельное согласование)
+    environment:
+      DOCGEN_SIGNING_KEY: ${DOCGEN_SIGNING_KEY:?DOCGEN_SIGNING_KEY не задан в .env}
+      DOCGEN_PUBLIC_BASE_URL: ${DOCGEN_PUBLIC_BASE_URL:-https://192.168.10.10}
+    volumes:
+      - ./data/gen:/gen
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=5)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
   open-webui:
-    # Образ закреплён по дайджесту (решение этапа 14): тег `main` — движущийся,
-    # обновления OWUI могут менять поведение. Обновление — через OWUI_IMAGE в .env
-    # либо правкой этой строки; данные в томах, смена образа историю не затрагивает.
-    image: ${OWUI_IMAGE:-ghcr.io/open-webui/open-webui@sha256:f910de1a833329094ae470cf4dafadebd11dbc597e18a40023e6dc1ae551edd6}
+    # Образ закреплён релизным тегом версии (решение этапа 14 о закреплении по дайджесту
+    # заменено 2026-12-21): тег `main` — движущийся, релизные теги стабильны.
+    # Обновление — через OWUI_VERSION в .env либо правкой этой строки; данные лежат
+    # на bind mount хоста, смена образа историю не затрагивает.
+    image: ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}
     restart: no
     cpuset: "8-15,24-31"
     networks: [ai]
@@ -110,6 +181,7 @@ services:
       postgres: {condition: service_healthy}
       valkey: {condition: service_healthy}
       searxng: {condition: service_healthy}
+      docling: {condition: service_healthy}  # этап 17: OWUI стартует только когда docling-serve прошёл healthcheck
     ports:
       - "127.0.0.1:3000:8080"  # Caddy на хосте проксирует сюда из https://192.168.10.10
     env_file: .env

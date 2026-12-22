@@ -1,13 +1,15 @@
 # Архитектура: Open WebUI + локальная модель
 
-Дата фиксации: 2026-12-21 (по результатам этапов 1–14 из PLAN.md).
+Дата фиксации: 2026-12-22 (по результатам этапов 1–21 из PLAN.md).
 Рабочий каталог проекта: `~/Projects/web-ai-chat`.
 
 ## 1. Назначение
 
 Веб-чат Open WebUI с историей, веб-поиском (SearXNG) и анализом веб-страниц,
 работающий на локальной модели через `llama-server` (роутер на том же ПК).
-Доступ — `https://192.168.10.10` через Caddy на хосте.
+Чтение документов (.docx, .xlsx, .pptx, .pdf) через конвертер Docling,
+генерация документов (.docx, .xlsx, .pptx, .pdf, .txt) в изолированной
+песочнице `docgen` по MCP. Доступ — `https://192.168.10.10` через Caddy на хосте.
 
 ## 2. Схема
 
@@ -16,13 +18,18 @@
   │  https://192.168.10.10:443 (самоподписанный сертификат, CN/SAN = IP)
   ▼
 Caddy (хост, systemd; /etc/caddy/Caddyfile)
-  │  reverse_proxy 127.0.0.1:3000, flush_interval -1 (SSE), request_body 2GB,
+  │  handle /gen/* → reverse_proxy 127.0.0.1:8090 (docgen, скачивание файлов)
+  │  иначе reverse_proxy 127.0.0.1:3000, flush_interval -1 (SSE), request_body 2GB,
   │  лог /var/log/caddy/chat.log
   ▼
 open-webui (контейнер; 127.0.0.1:3000 → 8080; единственная опубликованная точка)
   ├─ postgres   (pgvector/pgvector:1.0.0-pg19)  — история чатов, настройки, RAG-векторы
   ├─ valkey     (valkey/valkey:9-alpine)        — кэш, WebSocket (pub/sub, канал socketio)
   ├─ searxng    (searxng/searxng:latest)        — веб-поиск, без внешних API-ключей
+  ├─ docling    (docling-serve v1.43.0; 5001 только внутри сети ai)
+  │                                                  — конвертация docx/xlsx/pptx/pdf → markdown
+  ├─ docgen     (локальная сборка apps/docgen; 127.0.0.1:8090 + сеть ai)
+  │     └─ MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen
   └─ llm-relay  (nginx, host-сеть)
         │  слушает 172.17.0.1:9931 (адрес docker0), подменяет Host
         ▼
@@ -41,12 +48,14 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 | postgres | `pgvector/pgvector:1.0.0-pg19` | bridge `ai` | 5432 (внутренний) | история чатов, RAG, конфиг OWUI |
 | valkey | `valkey/valkey:9-alpine` | bridge `ai` | 6379 (внутренний) | кэш, WebSocket-шина (`WEBSOCKET_MANAGER=redis`, db 1) |
 | searxng | `searxng/searxng:latest` | bridge `ai` | 8080 (внутренний) | веб-поиск (`http://searxng:8080/search?q=<query>&format=json`) |
-| llm-relay | сборка `./relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-роутеру с подменой Host |
-| open-webui | `ghcr.io/open-webui/open-webui@sha256:f910de1a…` (закреплено по дайджесту, см. раздел 12) | bridge `ai` | 127.0.0.1:3000→8080 | веб-интерфейс, API, оркестрация |
+| llm-relay | сборка `./apps/relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-роутеру с подменой Host |
+| docling | `ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}` (закреплён релизным тегом) | bridge `ai` | 5001 (внутренний) | конвертация docx/xlsx/pptx/pdf → markdown (раздел 13) |
+| docgen | локальная сборка `./apps/docgen` (`web-ai-chat-docgen:1.0`) | bridge `ai` | 127.0.0.1:8090→8090 | песочница генерации документов по MCP (раздел 14) |
+| open-webui | `ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}` (закреплён релизным тегом, см. раздел 12) | bridge `ai` | 127.0.0.1:3000→8080 | веб-интерфейс, API, оркестрация |
 
 Все контейнеры: `restart: no` (ручной запуск), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
 не конкурирует с GPU и моделью на узле 0), healthcheck + лог-ротация json-file 20м×5.
-`open-webui` стартует только после healthy у postgres, valkey и searxng (`depends_on`).
+`open-webui` стартует только после healthy у postgres, valkey, searxng и docling (`depends_on`).
 У searxng урезаны привилегии (`cap_drop: [ALL]`, добавлены только CHOWN/SETGID/SETUID).
 
 ## 4. Сетевые пути (важные детали)
@@ -67,6 +76,15 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   `wss://192.168.10.10/ws/socket.io/?EIO=4&transport=websocket`; через Valkey-менеджер
   (pub/sub, канал `socketio`). Проверено через Caddy: polling-хендшейк, апгрейд до
   WebSocket (101) и accept соединения (`40{"sid":...}`).
+- **OWUI → Docling**: при `rag.content_extraction_engine=docling` docx/xlsx/pptx/pdf
+  конвертируются через `http://docling:5001` (`/v1/convert/file/async`, DoclingLoader);
+  текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI. Наружу docling не
+  опубликован — только сеть `ai`.
+- **OWUI → docgen**: MCP-сервер инструментов зарегистрирован в БД
+  (`tool_server.connections`, URL `http://docgen:8090/mcp`); модель вызывает
+  генерацию документов из контейнера open-webui по сети `ai`.
+- **Браузер → docgen (скачивание)**: Caddy `handle /gen/*` → `127.0.0.1:8090`;
+  ссылки подписаны (`?exp=…&token=…`, HMAC-SHA256, TTL 24 ч), при любой ошибке — 403.
 
 ## 5. Данные (тома в `./data`)
 
@@ -75,6 +93,7 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 | `data/postgres/19/docker` | PGDATA `/var/lib/postgresql/19/docker` | БД `openwebui`: чаты, пользователи, настройки, векторы | ~72 МБ |
 | `data/openwebui` | `/app/backend/data` | `cache/` — офлайн-модель эмбеддингов `all-MiniLM-L6-v2` (~889 МБ) и прочий кэш; `uploads/` — загруженные файлы | ~889 МБ |
 | `data/redis` | `/data` | AOF + RDB Valkey (кэш, WebSocket-события) | ~2 МБ |
+| `data/gen` | `/gen` (docgen) | сгенерированные документы; автоочистка — файлы старше 24 ч | ~0,4 МБ |
 | `config/searxng` | `/etc/searxng` | настройки SearXNG (в каталоге проекта, не том) | — |
 
 ВНИМАНИЕ: при `OFFLINE_MODE=true` контейнер OWUI не выходит в интернет, поэтому каталог
@@ -85,7 +104,9 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 
 - **`.env`** (chmod 600, в репозиторий не добавляется) — секреты
   (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `SEARXNG_SECRET`, `WEBUI_SECRET_KEY`,
-  `OWUI_API_KEY`) и значения по умолчанию для новой установки.
+  `OWUI_API_KEY`, `DOCGEN_SIGNING_KEY`) и значения по умолчанию для новой установки.
+  Версии образов (`OWUI_VERSION`, `DOCLING_VERSION` и др.) и `DOCGEN_PUBLIC_BASE_URL`
+  переопределяются там же — шаблон в `.env.example`.
 - **Настройки самого OWUI живут в БД** (таблица `config`, ~433 строки, ключ/value-json).
   Изменения через админку или API применяются сразу и переживают пересоздание
   контейнера; переменные окружения только сеют значения по умолчанию при первом старте
@@ -155,17 +176,22 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   Отзыв: удалить строку из таблицы либо выставить `auth.enable_api_keys=false`.
 - Регистрация публичным закрыта (`ENABLE_SIGNUP=false`); первый зарегистрированный
   пользователь получает роль admin; `DEFAULT_USER_ROLE=pending`.
-- Наружу из stacks торчит только 443 (Caddy) + loopback 3000; postgres/valkey/searxng/
-  роутер наружу не опубликованы.
+- docgen изолирован дополнительно: `cap_drop: ALL`, корневая ФС только для чтения,
+  рабочая область tmpfs, `no-new-privileges`; ссылки на скачивание подписаны
+  HMAC-SHA256 (TTL 24 ч), любая ошибка проверки — 403.
+- Наружу из stacks торчит только 443 (Caddy) + loopback 3000 и loopback 8090 (docgen);
+  postgres/valkey/searxng/docling/роутер наружу не опубликованы.
 - HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy` задаёт Caddy.
 - Сертификат самоподписанный: браузер показывает предупреждение, пока корневой
   сертификат не добавлен в доверенные (см. RUNBOOK).
 
 ## 11. Бэкап и восстановление
 
-Оперативные команды — в `docs/RUNBOOK.md` (разделы 3–4). Состав резервной копии:
+Оперативные команды — в `docs/RUNBOOK.md` (разделы 4–5). Состав резервной копии:
 `pg_dump` базы `openwebui` (~3,3 МБ без сжатия), каталог `data/openwebui` (включая кэш
 эмбеддинг-модели — обязателен при `OFFLINE_MODE=true`), `.env`, `config/searxng`.
+Каталог `data/gen` (сгенерированные документы) в копию не входит — файлы временные,
+живут 24 ч.
 Целостность проверена 2026-12-21 (этап 9): дамп развёрнут в отдельную базу, количество
 строк `chat`/`chat_message`/`user`/`config` совпало с рабочей (2/4/1/433), длинные
 сообщения восстановлены без потерь.
@@ -221,10 +247,45 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 
 ### Закрепление образа Open WebUI
 
-Образ OWUI закреплён по дайджесту (`ghcr.io/open-webui/open-webui@sha256:f910de1a…`,
-сборка от 2026-12-19, git-ревизия `8f8ff29b`): тег `main` — движущийся, обновления OWUI
-могут менять поведение, а чистого релизного тега в этой сборке нет (runtime-версия
-`0.0.0`). Дайджест проверялся на загружаемость через `docker manifest inspect`.
-Обновление выполняется осознанно: через переменную `OWUI_IMAGE` в `.env` (по умолчанию —
-закреплённый дайджест) либо правкой `docker-compose.yml`; данные лежат в томах, поэтому
-смена образа историю не затрагивает.
+Образ OWUI закреплён релизным тегом версии: `ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}`
+(бэкенд сообщает версию `0.14.3` через `/api/config`). Раньше (этап 14, до 2026-12-21) образ
+закреплялся дайджестом `sha256:f910de1a…` (сборка от 2026-12-19, git-ревизия `8f8ff29b`) —
+этот дайджест соответствует тегу `main`; у релизного тега `0.14.3` иной дайджест
+(`sha256:49abb55a…`) — та же версия приложения, но отдельная сборка.
+Обновление выполняется осознанно: через переменную `OWUI_VERSION` в `.env` либо правкой
+`docker-compose.yml`; данные лежат на bind mount хоста, поэтому смена образа историю
+не затрагивает.
+
+## 13. Чтение документов (Docling)
+
+- Конвертер — `ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}`;
+  слушает `5001` только внутри сети `ai`, наружу не публикуется. Healthcheck —
+  `http://127.0.0.1:5001/health` (первый старт до ~90 с).
+- Включение (этап 17, значения в БД): `rag.content_extraction_engine=docling`;
+  `rag.file.allowed_extensions` — 53 расширения; `rag.file.max_size` — 10 МБ.
+- Путь: OWUI (DoclingLoader) → `http://docling:5001/v1/convert/file/async` →
+  markdown → индексация в RAG как обычно. Текст (.txt/.log/.csv/.yaml и т.п.)
+  через Docling не проходит — его читает встроенный загрузчик OWUI.
+- Модели Docling запечены в образ (`/opt/app-root/src/.cache/docling/models`) —
+  отдельная загрузка при старте не требуется.
+
+## 14. Генерация документов (docgen)
+
+- Локальный образ `web-ai-chat-docgen:1.0` (сборка `./apps/docgen`): FastAPI +
+  MCP-сервер (Streamable HTTP, эндпоинт `/mcp`). Зависимости запечены в образ при
+  сборке — контейнер в интернет не выходит.
+- Инструменты (этап 19): `gen_ping`, `create_docx`, `create_xlsx`, `create_pptx`,
+  `create_pdf`, `export_txt`. Регистрация в OWUI (этап 19): MCP-сервер в таблице
+  `config` (`tool_server.connections`, URL `http://docgen:8090/mcp`); в запросе
+  чата — `tool_ids: ["server:mcp:docgen"]`.
+- Файлы пишутся в `/gen` (bind mount `./data/gen` на хосте). Скачивание —
+  `GET /gen/<файл>?exp=<unix>&token=<HMAC-SHA256>` (ключ `DOCGEN_SIGNING_KEY`,
+  TTL 24 ч), через Caddy `handle /gen/*` → `127.0.0.1:8090`; любая ошибка проверки — 403.
+- Автоочистка: раз в час удаляются файлы старше 24 ч. Параметры приложения
+  (`DOCGEN_CLEANUP_INTERVAL_SECONDS`, `DOCGEN_MAX_AGE_SECONDS`, `DOCGEN_LINK_TTL_SECONDS`,
+  `DOCGEN_GEN_DIR`) заданы значениями по умолчанию в коде приложения; compose
+  передаёт только `DOCGEN_SIGNING_KEY` (обязателен) и `DOCGEN_PUBLIC_BASE_URL`.
+- Изоляция: `cap_drop: ALL`, `read_only`, tmpfs `/tmp`, `no-new-privileges`,
+  пользователь non-root (uid 1000 — совпадает с пользователем хоста, поэтому
+  bind mount `./data/gen:/gen` доступен записи), только сеть `ai`;
+  публикация на loopback `127.0.0.1:8090`.
