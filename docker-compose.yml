@@ -2,7 +2,7 @@ name: web-ai-chat
 
 # Минимальное ядро: Open WebUI + PostgreSQL/pgvector + Valkey + SearXNG
 # + Docling (конвертер документов, этап 17) + docgen (песочница генерации
-# документов, этап 18).
+# документов, этап 18) + tts (синтез речи, этап 24).
 # Запуск ручной (restart: no). Все контейнеры на NUMA-узле 1 (CPU 8-15,24-31),
 # чтобы не конкурировать с GPU и моделью на узле 0.
 
@@ -166,6 +166,45 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  tts:
+    # Сервис синтеза речи (этап 24): Piper, голос ru_RU-dmitri-medium;
+    # OpenAI-совместимый API: POST /v1/audio/speech, GET /v1/models,
+    # /v1/voices, /health; OWUI 0.14.3 подтягивает списки с /v1/audio/models
+    # и /v1/audio/voices — для них продублированы алиасы. Изоляция: только
+    # сеть ai, порты не публикуются; cap_drop ALL; корневая ФС только для
+    # чтения; рабочая область — tmpfs; модель голоса смонтирована из
+    # ./data/tts только для чтения (в рантайме ничего не скачивается).
+    # Образ собирается локально и закрепляется по ID образа (см. запись
+    # этапа 24 в PLAN.md и requirements.lock.txt).
+    build: ./apps/tts
+    image: web-ai-chat-tts:1.0
+    restart: no
+    cpuset: "8-15,24-31"
+    networks: [ai]
+    environment:
+      # Этап 27/28: лимит длины входного текста (знаки); дефолт — значение
+      # приложения. Переопределяется через .env (TTS_MAX_INPUT_CHARS).
+      TTS_MAX_INPUT_CHARS: ${TTS_MAX_INPUT_CHARS:-20000}
+    volumes:
+      - ./data/tts:/models:ro
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
   open-webui:
     # Образ закреплён релизным тегом версии (решение этапа 14 о закреплении по дайджесту
     # заменено 2026-12-21): тег `main` — движущийся, релизные теги стабильны.
@@ -175,6 +214,15 @@ services:
     restart: no
     cpuset: "8-15,24-31"
     networks: [ai]
+    environment:
+      # Этап 26: форсирование русского языка whisper `small`. Автоопределение
+      # на реальном пользовательском аудио иногда выбирает чужой язык (запрос
+      # fa2d4a2e, 2026-12-22 11:26 MSK: запись 34 с → 'my' с вероятностью
+      # 0,90, транскрипт — бурманский шрифт; зонд с language=en выявил
+      # деградированное английское аудио, не русское). Ключ конфига для языка отсутствует
+      # (только env, config.py:1616, читается при импорте) — применяется
+      # пересозданием контейнера. Пустое значение = автоопределение.
+      WHISPER_LANGUAGE: ru
     extra_hosts:
       - "host.docker.internal:host-gateway"  # → 172.17.0.1; роутер на 127.0.0.1:9931 — через llm-relay (этап 4)
     depends_on:
@@ -182,6 +230,7 @@ services:
       valkey: {condition: service_healthy}
       searxng: {condition: service_healthy}
       docling: {condition: service_healthy}  # этап 17: OWUI стартует только когда docling-serve прошёл healthcheck
+      tts: {condition: service_healthy}  # этап 24: OWUI стартует только когда tts прошёл healthcheck
     ports:
       - "127.0.0.1:3000:8080"  # Caddy на хосте проксирует сюда из https://192.168.10.10
     env_file: .env

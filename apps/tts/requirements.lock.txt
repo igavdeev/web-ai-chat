@@ -1,0 +1,24 @@
+# Снимок зависимостей образа web-ai-chat-tts:1.0 (pip freeze), 2026-12-22.
+# База: python:3.12-slim. Закрепление: ID образа sha256:81f665ad0c8264443f5fecd668dc05003b0a2b3bd4af8cc31530a45b93305e27 (локальная сборка,
+# дайджест реестра отсутствует). Пересборка — docker compose build tts.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.168.4
+flatbuffers==26.12.11
+h11==0.16.0
+idna==3.22
+numpy==2.5.5
+onnxruntime==1.32.0
+opentelemetry-api==1.46.2
+packaging==26.4
+pathvalidate==3.3.1
+piper-tts==1.9.2
+protobuf==7.37.1
+pydantic==2.14.4
+pydantic_core==2.50.5
+starlette==1.11.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.58.0

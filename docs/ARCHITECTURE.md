@@ -1,6 +1,6 @@
 # Архитектура: Open WebUI + локальная модель
 
-Дата фиксации: 2026-12-22 (по результатам этапов 1–21 из PLAN.md).
+Дата фиксации: 2026-12-22 (по результатам этапов 1–28 из PLAN.md).
 Рабочий каталог проекта: `~/Projects/web-ai-chat`.
 
 ## 1. Назначение
@@ -9,7 +9,9 @@
 работающий на локальной модели через `llama-server` (роутер на том же ПК).
 Чтение документов (.docx, .xlsx, .pptx, .pdf) через конвертер Docling,
 генерация документов (.docx, .xlsx, .pptx, .pdf, .txt) в изолированной
-песочнице `docgen` по MCP. Доступ — `https://192.168.10.10` через Caddy на хосте.
+песочнице `docgen` по MCP. Аудио: транскрибация речи (faster-whisper `small`
+с форсированным русским) и синтез речи (сервис `tts` на Piper) — раздел 15.
+Доступ — `https://192.168.10.10` через Caddy на хосте.
 
 ## 2. Схема
 
@@ -30,6 +32,8 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   │                                                  — конвертация docx/xlsx/pptx/pdf → markdown
   ├─ docgen     (локальная сборка apps/docgen; 127.0.0.1:8090 + сеть ai)
   │     └─ MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen
+  ├─ tts        (локальная сборка apps/tts; порты не публикуются, только сеть ai)
+  │     └─ Piper ru_RU-dmitri-medium: POST /v1/audio/speech (OpenAI-совместимый API)
   └─ llm-relay  (nginx, host-сеть)
         │  слушает 172.17.0.1:9931 (адрес docker0), подменяет Host
         ▼
@@ -51,11 +55,13 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 | llm-relay | сборка `./apps/relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-роутеру с подменой Host |
 | docling | `ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}` (закреплён релизным тегом) | bridge `ai` | 5001 (внутренний) | конвертация docx/xlsx/pptx/pdf → markdown (раздел 13) |
 | docgen | локальная сборка `./apps/docgen` (`web-ai-chat-docgen:1.0`) | bridge `ai` | 127.0.0.1:8090→8090 | песочница генерации документов по MCP (раздел 14) |
+| tts | локальная сборка `./apps/tts` (`web-ai-chat-tts:1.0`, закреплён ID образа) | bridge `ai` | не публикуется | синтез речи, Piper `ru_RU-dmitri-medium` (раздел 15) |
 | open-webui | `ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}` (закреплён релизным тегом, см. раздел 12) | bridge `ai` | 127.0.0.1:3000→8080 | веб-интерфейс, API, оркестрация |
 
 Все контейнеры: `restart: no` (ручной запуск), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
 не конкурирует с GPU и моделью на узле 0), healthcheck + лог-ротация json-file 20м×5.
-`open-webui` стартует только после healthy у postgres, valkey, searxng и docling (`depends_on`).
+`open-webui` стартует только после healthy у postgres, valkey, searxng, docling и tts
+(`depends_on`).
 У searxng урезаны привилегии (`cap_drop: [ALL]`, добавлены только CHOWN/SETGID/SETUID).
 
 ## 4. Сетевые пути (важные детали)
@@ -85,15 +91,22 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   генерацию документов из контейнера open-webui по сети `ai`.
 - **Браузер → docgen (скачивание)**: Caddy `handle /gen/*` → `127.0.0.1:8090`;
   ссылки подписаны (`?exp=…&token=…`, HMAC-SHA256, TTL 24 ч), при любой ошибке — 403.
+- **OWUI → tts**: `audio.tts.openai.api_base_url=http://tts:8000/v1` — запросы
+  синтеза уходят из контейнера open-webui по сети `ai` на `http://tts:8000`
+  (`/audio/speech`, списки — `/audio/models`, `/audio/voices`); заголовок
+  `Authorization: Bearer <ключ-заглушка>` обязателен, сам сервис ключ не проверяет.
+  Наружу tts не опубликован; браузер с сервисом не общается — озвучивание идёт
+  через `POST /api/v1/audio/speech` самого OWUI (раздел 15).
 
 ## 5. Данные (тома в `./data`)
 
 | Каталог | Внутри контейнера | Содержимое | Размер (2026-12-21) |
 |---|---|---|---|
 | `data/postgres/19/docker` | PGDATA `/var/lib/postgresql/19/docker` | БД `openwebui`: чаты, пользователи, настройки, векторы | ~72 МБ |
-| `data/openwebui` | `/app/backend/data` | `cache/` — офлайн-модель эмбеддингов `all-MiniLM-L6-v2` (~889 МБ) и прочий кэш; `uploads/` — загруженные файлы | ~889 МБ |
+| `data/openwebui` | `/app/backend/data` | `cache/` — офлайн-модель эмбеддингов `all-MiniLM-L6-v2` (~889 МБ), кэш транскрипций и mp3-кэш озвучивания `cache/audio/speech` (раздел 15); `uploads/` — загруженные файлы | ~889 МБ |
 | `data/redis` | `/data` | AOF + RDB Valkey (кэш, WebSocket-события) | ~2 МБ |
 | `data/gen` | `/gen` (docgen) | сгенерированные документы; автоочистка — файлы старше 24 ч | ~0,4 МБ |
+| `data/tts` | `/models:ro` (tts) | голосовая модель Piper `ru_RU-dmitri-medium.onnx` + `.onnx.json` (61 МБ); в образ не запекается, скачивается заранее | ~61 МБ |
 | `config/searxng` | `/etc/searxng` | настройки SearXNG (в каталоге проекта, не том) | — |
 
 ВНИМАНИЕ: при `OFFLINE_MODE=true` контейнер OWUI не выходит в интернет, поэтому каталог
@@ -105,8 +118,8 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 - **`.env`** (chmod 600, в репозиторий не добавляется) — секреты
   (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `SEARXNG_SECRET`, `WEBUI_SECRET_KEY`,
   `OWUI_API_KEY`, `DOCGEN_SIGNING_KEY`) и значения по умолчанию для новой установки.
-  Версии образов (`OWUI_VERSION`, `DOCLING_VERSION` и др.) и `DOCGEN_PUBLIC_BASE_URL`
-  переопределяются там же — шаблон в `.env.example`.
+  Версии образов (`OWUI_VERSION`, `DOCLING_VERSION` и др.), `DOCGEN_PUBLIC_BASE_URL`
+  и `TTS_MAX_INPUT_CHARS` переопределяются там же — шаблон в `.env.example`.
 - **Настройки самого OWUI живут в БД** (таблица `config`, ~433 строки, ключ/value-json).
   Изменения через админку или API применяются сразу и переживают пересоздание
   контейнера; переменные окружения только сеют значения по умолчанию при первом старте
@@ -114,7 +127,10 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 - Ключевые значения текущего стенда: `VECTOR_DB=pgvector`, `OFFLINE_MODE=true`,
   `ENABLE_SIGNUP=false`, `DEFAULT_USER_ROLE=pending`, `WEBSOCKET_MANAGER=redis`,
   `web.search.enable=true`, `web.search.engine=searxng`, `web.search.result_count=6`,
-  подключение модели `http://host.docker.internal:9931/v1`.
+  подключение модели `http://host.docker.internal:9931/v1`; аудио (раздел 15):
+  `audio.stt.whisper_model=small` + env `WHISPER_LANGUAGE=ru` у open-webui,
+  `audio.tts.engine=openai`, `audio.tts.openai.api_base_url=http://tts:8000/v1`,
+  `audio.tts.model=audio.tts.voice=ru_RU-dmitri-medium`, `audio.tts.split_on=punctuation`.
 - Сертификат Caddy: `/etc/caddy/llama-cert.pem` + `/etc/caddy/llama-key.pem`
   (самоподписанный, действует до 19.11.2027).
 
@@ -179,15 +195,21 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 - docgen изолирован дополнительно: `cap_drop: ALL`, корневая ФС только для чтения,
   рабочая область tmpfs, `no-new-privileges`; ссылки на скачивание подписаны
   HMAC-SHA256 (TTL 24 ч), любая ошибка проверки — 403.
+- tts изолирован так же, как docgen (`cap_drop: ALL`, `read_only`, tmpfs `/tmp`,
+  `no-new-privileges`, non-root uid 1000), при этом порты вообще не публикует —
+  доступен только из сети `ai` по имени `tts:8000`; секретов в контейнере нет
+  (env — только дефолты базового образа; монтирование — только модель, ro);
+  вход ограничен `TTS_MAX_INPUT_CHARS` (20000 знаков, 400 при превышении),
+  синтез сериализован (один воркер uvicorn + `threading.Lock`) — этап 27.
 - Наружу из stacks торчит только 443 (Caddy) + loopback 3000 и loopback 8090 (docgen);
-  postgres/valkey/searxng/docling/роутер наружу не опубликованы.
+  postgres/valkey/searxng/docling/tts/роутер наружу не опубликованы.
 - HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy` задаёт Caddy.
 - Сертификат самоподписанный: браузер показывает предупреждение, пока корневой
   сертификат не добавлен в доверенные (см. RUNBOOK).
 
 ## 11. Бэкап и восстановление
 
-Оперативные команды — в `docs/RUNBOOK.md` (разделы 4–5). Состав резервной копии:
+Оперативные команды — в `docs/RUNBOOK.md` (разделы 5–6). Состав резервной копии:
 `pg_dump` базы `openwebui` (~3,3 МБ без сжатия), каталог `data/openwebui` (включая кэш
 эмбеддинг-модели — обязателен при `OFFLINE_MODE=true`), `.env`, `config/searxng`.
 Каталог `data/gen` (сгенерированные документы) в копию не входит — файлы временные,
@@ -224,6 +246,8 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   `application/octet-stream` и гейт `get_media_capability` файл не пропускает.
 
 ### Аудио и видео с речью (транскрибация)
+
+Полная картина по аудио (транскрибация + синтез речи, замеры, конфиг) — в разделе 15.
 
 - Движок — локальный faster-whisper (пустой `audio.stt.engine` означает whisper);
   модель `small` заранее скачана в `data/openwebui/cache/whisper/models` (при
@@ -289,3 +313,65 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   пользователь non-root (uid 1000 — совпадает с пользователем хоста, поэтому
   bind mount `./data/gen:/gen` доступен записи), только сеть `ai`;
   публикация на loopback `127.0.0.1:8090`.
+
+## 15. Аудио: транскрибация и синтез речи
+
+- **Транскрибация (STT)** — faster-whisper `small` внутри контейнера open-webui
+  (пустой `audio.stt.engine` = whisper); модель заранее скачана в
+  `data/openwebui/cache/whisper/models` (при `OFFLINE_MODE=true` без неё ошибки
+  не будет). Русский язык форсируется env `WHISPER_LANGUAGE=ru` у open-webui
+  (этап 26): при автоопределении реальное пользовательское аудио иногда
+  получало чужой язык (запрос `fa2d4a2e`, 2026-12-22: запись 34 с → `my` с
+  вероятностью 0,90, транскрипт — бурманский шрифт; зонд с `language=en`
+  выявил деградированное английское аудио). Ключ конфига для языка отсутствует
+  — env читается при импорте (config.py:1616), изменение применяется
+  пересозданием контейнера. `WHISPER_VAD_FILTER` не включался — недочётов,
+  которые он лечил бы, не замечено. Замеры на закреплённом cpuset: 60 с →
+  ~17 с, 180 с → ~59 с, 604 с → ~197 с (~0,3× реального времени); память
+  cgroup с загруженной моделью ~3,3 ГБ. Кнопка микрофона в браузере бьёт в
+  `POST /api/v1/audio/transcriptions` (webm/opus, гейт
+  `audio.stt.allowed_extensions`); файлы транскрибируются в фоне при загрузке
+  → `document_chunk` → RAG (путь и приоритеты — раздел 12).
+- **Синтез (TTS)** — сервис `tts`: локальный образ `web-ai-chat-tts:1.0`
+  (сборка `./apps/tts`, закреплён ID образа; база `python:3.12-slim`,
+  `piper-tts==1.9.2` закреплён строго — версия этапа 23; снимок зависимостей
+  `requirements.lock.txt`). Движок — Piper (решение этапа 23: единственный
+  реализуемый русский кандидат — MeloTTS не имеет ru-модели, F5-TTS обучен
+  на английском и под несвободной лицензией CC-BY-NC). Голос
+  `ru_RU-dmitri-medium` — единственный ru_RU в `rhasspy/piper-voices`;
+  смонтирован из `data/tts/` только для чтения (61 МБ, `.onnx` + `.onnx.json`,
+  контрольные суммы — в PLAN.md, этап 24); в рантайме ничего не скачивается.
+- **API сервиса**: `POST /v1/audio/speech` (`{model, voice, input}` → WAV-байты),
+  `GET /v1/models`, `/v1/voices`, `/health`; алиасы `/v1/audio/models` и
+  `/v1/audio/voices` — OWUI 0.14.3 подтягивает списки с `{base}/audio/models`
+  (откат — `/models`) и `{base}/audio/voices` (отката нет — при ошибке молча
+  подставляет дефолты OpenAI; находка этапа 24). Валидация: неизвестная модель,
+  неизвестный голос, пустой ввод, `response_format != wav`, ввод длиннее
+  `TTS_MAX_INPUT_CHARS` → 400 с внятным сообщением.
+- **Подключение к OWUI** (этап 25): `audio.tts.engine=openai`,
+  `audio.tts.openai.api_base_url=http://tts:8000/v1`,
+  `audio.tts.openai.api_key` — ключ-заглушка (сервис его не проверяет, но
+  заголовок `Authorization` обязателен), `audio.tts.model` =
+  `audio.tts.voice` = `ru_RU-dmitri-medium`, `audio.tts.split_on=punctuation`
+  (резка длинных ответов по знакам препинания). OWUI сам транскодирует WAV →
+  mp3 (ffmpeg) и кладёт в кэш `data/openwebui/cache/audio/speech/<sha256>.mp3`
+  + `.json` (ключ — sha256 от `{engine, payload}`); **автоочистки у кэша нет**
+  (проверено по исходникам 0.14.3: только запись, `SPEECH_CACHE_DIR`), чистка
+  ручная — RUNBOOK. Кэш-хит — ~0,03 с против ~0,4 с первого запроса.
+- **Производительность и лимиты**: cpuset `8-15,24-31` (общий со стеком —
+  конкурирует с whisper и эмбеддингами RAG; ограничение этапа 27: конкурентность
+  — одна генерация за раз: один воркер uvicorn + `threading.Lock`, плановый
+  диапазон 1–2 воркера соблюдён). Скорость: ~0,33 с на 5,49 с аудио (~16×
+  реального времени, этап 24); загрузка модели на старте ~0,5 с, контейнер
+  healthy через ~8 с (`start_period: 15s`, голос грузится eagerly в lifespan).
+  Лимит входа — `TTS_MAX_INPUT_CHARS` (env, дефолт 20000 знаков; передаётся
+  из `.env` через compose).
+- **Изоляция** (этап 27): порты не публикуются, единственная сеть `ai`,
+  `cap_drop: ALL`, `read_only`, tmpfs `/tmp`, `no-new-privileges`, non-root
+  (uid 1000), `restart: no`; секретов в контейнере нет (env — только дефолты
+  базового образа, монтирование — только модель ro). Пробы: valkey — NOAUTH,
+  API OWUI без ключа — 401, postgres — TCP доступен, учётных данных нет;
+  egress в интернет возможен на уровне сети — то же наблюдение, что у docgen
+  (PLAN.md, раздел 7).
+- **Лицензии**: Piper — GPL; голос `ru_RU-dmitri-medium` — CC-BY
+  (каталог `rhasspy/piper-voices`).

@@ -9,8 +9,8 @@
 
 ```bash
 cd ~/Projects/web-ai-chat
-docker compose up -d              # запуск; open-webui ждёт healthy у postgres/valkey/searxng/docling (~20–60 с, docling — до ~90 с)
-docker compose ps                 # healthcheck-статусы всех 7 сервисов
+docker compose up -d              # запуск; open-webui ждёт healthy у postgres/valkey/searxng/docling/tts (~20–60 с, docling — до ~90 с)
+docker compose ps                 # healthcheck-статусы всех 8 сервисов
 docker compose logs -f open-webui # логи веб-части
 docker compose down               # остановка (данные в ./data сохраняются)
 ```
@@ -56,7 +56,51 @@ docker compose build docgen && docker compose up -d docgen
 
 - Живость: `curl -s http://127.0.0.1:8090/health`.
 
-## 4. Бэкап
+## 4. Синтез речи (tts)
+
+- Сборка и обновление образа:
+
+```bash
+cd ~/Projects/web-ai-chat
+docker compose build tts && docker compose up -d tts
+```
+
+  Образ `web-ai-chat-tts:1.0` собирается из `./apps/tts`; зависимости закреплены
+  в `requirements.lock.txt` (`piper-tts==1.9.2`). Модель голоса `data/tts/`
+  (~61 МБ, `ru_RU-dmitri-medium`) скачана заранее и монтируется только для
+  чтения; при потере — заново с HuggingFace (каталог `rhasspy/piper-voices`),
+  контрольные суммы зафиксированы в `PLAN.md` (этап 24).
+
+- Живость: порты наружу не публикуются, поэтому проверка изнутри контейнера:
+
+```bash
+docker compose exec -T tts python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health').read().decode())"
+```
+
+  Внешняя проверка сквозным запросом: кнопка «динамик» под сообщением в чате
+  (OWUI → `POST /api/v1/audio/speech` → сервис `tts`).
+
+- Настройки озвучивания живут в БД (таблица `config`): `audio.tts.engine=openai`,
+  `audio.tts.openai.api_base_url=http://tts:8000/v1`,
+  `audio.tts.model=audio.tts.voice=ru_RU-dmitri-medium`. Смена значений —
+  админка → Настройки → Аудио; ключ API — заглушка, сервис его не проверяет.
+
+- Лимиты: длина входного текста ограничена `TTS_MAX_INPUT_CHARS` (по умолчанию
+  20000 знаков; при превышении — 400). Конкурентность — одна генерация за раз
+  (один воркер uvicorn + блокировка); параллельные запросы сериализуются, не падают.
+
+- Чистка кэша озвучивания: OWUI кладёт mp3 в `data/openwebui/cache/audio/speech/`
+  (`<sha256>.mp3` + `.json`) и сам его не чистит. Вручную:
+
+```bash
+docker compose exec -T open-webui rm -rf /app/backend/data/cache/audio/speech
+```
+
+  Файлы принадлежат root (создал контейнер OWUI) — удаление только через
+  контейнер, с хоста без sudo не получится. Кэш генерируется заново по мере
+  прослушивания; удаление безопасно.
+
+## 5. Бэкап
 
 Что сохранять (всё лежит в каталоге проекта):
 
@@ -66,10 +110,12 @@ docker compose build docgen && docker compose up -d docgen
 | `data/openwebui/` (~889 МБ, в основном кэш эмбеддинг-модели `all-MiniLM-L6-v2`) | загруженные файлы + офлайн-модель; при `OFFLINE_MODE=true` без неё RAG не заработает |
 | `.env` (chmod 600) | секреты и значения окружения |
 | `config/searxng/` | настройки поиска |
-| `docker-compose.yml`, `apps/` (relay + docgen), `docs/`, `PLAN.md` | описание сборки |
+| `docker-compose.yml`, `apps/` (relay + docgen + tts), `docs/`, `PLAN.md` | описание сборки |
 
-Каталог `data/gen/` (сгенерированные документы) в копию не включается: файлы
-временные, живут 24 ч (автоочистка, раздел 3).
+Каталоги `data/gen/` (сгенерированные документы) и `data/tts/` (модель голоса,
+~61 МБ) в копию не включаются: `data/gen` — временные файлы (живут 24 ч,
+автоочистка, раздел 3), `data/tts` скачивается заново с HuggingFace
+(раздел 4).
 
 Разовый снимок:
 
@@ -97,7 +143,7 @@ docker compose exec -T open-webui chmod a+r /app/backend/data/cache/<путь-и
 Тестовая база удалена. Рекомендуемая периодичность: pg_dump — ежедневно (дамп сжатый ~1 МБ),
 `data/openwebui` — при изменении загруженных файлов.
 
-## 5. Восстановление
+## 6. Восстановление
 
 1. Поднять postgres: `docker compose up -d postgres` (остальное не нужно до проверки БД).
 2. Создать базу и залить дамп:
@@ -116,7 +162,7 @@ gunzip -c backups/<дата>/openwebui.sql.gz \
 Valkey (`data/redis`) в восстановлении не участвует: это кэш и WebSocket-шина,
 при потере содержимого просто пересоздаётся.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 | Симптом | Действие |
 |---|---|
@@ -129,16 +175,20 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | docling не healthy / документы не читаются | Первый старт до ~90 с; `docker compose logs docling`. В БД должно быть `rag.content_extraction_engine=docling`. Текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI, не Docling |
 | Генерация документов не срабатывает | Проверить живость: `curl -s http://127.0.0.1:8090/health`; `docker compose logs docgen`; регистрация MCP-сервера в БД: `docker compose exec postgres psql -U webui -d openwebui -c "SELECT value FROM config WHERE key='tool_server.connections';"` |
 | Ссылка `/gen/...` отдаёт 403 | Ссылка просрочена (24 ч) или изменён `DOCGEN_SIGNING_KEY` — перегенерировать файл вызовом инструмента в чате (раздел 3) |
+| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверить `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui` |
+| Транскрипт не на русском / язык определён неверно | В окружении open-webui должен быть `WHISPER_LANGUAGE=ru` (читается при импорте — правка env требует `docker compose up -d --force-recreate open-webui`); проверить: `docker compose exec open-webui printenv WHISPER_LANGUAGE` |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | Нужно сбросить пароль администратора | Через БД: `UPDATE "user" SET role='admin' WHERE email='…'` либо пересоздать первого пользователя при `ENABLE_SIGNUP=true` (временно, потом вернуть `false`) |
 
-## 7. Полезные команды
+## 8. Полезные команды
 
 ```bash
 docker compose exec postgres psql -U webui -d openwebui          # psql в обёртке
 docker compose exec valkey valkey-cli --no-auth-warning -a "$REDIS_PASSWORD" info keyspace
 curl -sk https://192.168.10.10/healthz                            # живость через Caddy
 curl -s http://127.0.0.1:8090/health                              # живость docgen
+docker compose exec -T tts python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health').read().decode())"  # живость tts (порт не публикуется)
+docker compose exec -T open-webui du -sh /app/backend/data/cache/audio/speech  # размер кэша озвучивания
 ls -la data/gen/                                                  # сгенерированные файлы
 docker compose exec open-webui du -sh /app/backend/data/*         # размер томов изнутри
 ```
