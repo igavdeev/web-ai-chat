@@ -142,8 +142,9 @@ flowchart TD
   `127.0.0.1:9931`; конфиг — `config/llama-swap/config.yaml` (под версионным
   контролем). Модель запускается как дочерний `llama-server` на выделенном
   порту (макросы `${PORT}`/`${MODEL_ID}`); swap сам подменяет модель по запросу.
-  Запуск на время миграции — вручную (nohup, лог `logs/llama-swap.log`, PID в
-  `run/llama-swap.pid`); systemd-юнит — отдельная задача.
+  Запуск — systemd-юнит `systemd/llama-swap.service` (включён, автозапуск при
+  загрузке); логи — `journalctl -u llama-swap` (ручной запуск через nohup на
+  время миграции не используется).
 - Одна модель в VRAM одновременно (`matrix` не задан — по умолчанию так);
   смена модели = выгрузка текущей + загрузка новой со сбросом кэша промптов.
   Сервис **общий** с CLI-сессиями (cc-proxy → `127.0.0.1:9931`) — переключение
@@ -154,8 +155,9 @@ flowchart TD
   `swift-qwen4-35b-a3b-q8-k-xl`, `qwen3-coder-next`, `qwen3-vl-8b`
   (актуальный список — `GET /v1/models`). Имена сохранены как model id прежних
   пресетов `config.ini` — потребители не переименовывались.
-- Глобально: `ttl = 360` с (не меньше `KEEP_WARM=360` у cc-proxy), `hooks.preload` —
-  прогрев `swift-qwen4-35b-a3b-iq4-xs` при старте. Параметры команд — из
+- Глобально: `ttl = 300` с (выше `KEEP_WARM=240` у cc-proxy — прогрев классификатора
+  приходит раньше истечения ttl, модель не выгружается между прогревами),
+  `hooks.preload` — прогрев `swift-qwen4-35b-a3b-iq4-xs` при старте. Параметры команд — из
   пресетов `config.ini` (numactl, engram-шарды, `override-tensor`, MTP);
   окружение задано явно: `GGML_OP_OFFLOAD_MIN_BATCH=128` всем,
   `LLAMA_ARG_THINK_BUDGET_MESSAGE` — 5 моделям семейства qwen4.
