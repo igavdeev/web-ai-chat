@@ -1,7 +1,7 @@
 # RUNBOOK: Open WebUI + локальная модель
 
 Рабочий каталог: `~/Projects/web-ai-chat`. Фактическая сборка описана в `docs/ARCHITECTURE.md`,
-история решений и этапов — в `PLAN.md`.
+история решений и этапов — в `docs/PLAN.md`.
 
 ## 1. Запуск и остановка
 
@@ -25,6 +25,11 @@ docker compose down               # остановка (данные в ./data �
 к модели вернут ошибку. cc-proxy и GPU-монитор (нужны для Claude Code) в стек не входят —
 их поднимает на хосте `llama-router.sh proxy start` (`~/Projects/llama.cpp-launcher`).
 `llm-relay` (nginx в host-сети) поднимается вместе со стеком — он входит в compose.
+
+Конфигурация моделей — `config/llama-swap/config.yaml` (под git; бинарник `bin/llama-swap`
+под git не попадает). После правки конфига: проверить `bin/llama-swap -config
+config/llama-swap/config.yaml -validate`, затем применить `sudo systemctl restart llama-swap`
+и убедиться в `journalctl -u llama-swap` (preload прогреет модель по умолчанию ~10 с).
 
 ВНИМАНИЕ: llama-роутер (`llama-router.sh start`) и llama-swap используют одну видеокарту
 и порт `127.0.0.1:9931` — одновременно их запускать нельзя. Миграция завершена 2026-12-24,
@@ -78,7 +83,7 @@ docker compose build tts && docker compose up -d tts
   в `requirements.lock.txt` (`piper-tts==1.9.2`). Модель голоса `data/tts/`
   (~61 МБ, `ru_RU-dmitri-medium`) скачана заранее и монтируется только для
   чтения; при потере — заново с HuggingFace (каталог `rhasspy/piper-voices`),
-  контрольные суммы зафиксированы в `PLAN.md` (этап 24).
+  контрольные суммы зафиксированы в `docs/PLAN.md` (этап 24).
 
 - Живость: порты наружу не публикуются, поэтому проверка изнутри контейнера:
 
@@ -124,7 +129,7 @@ docker compose exec -T open-webui sh -c 'rm -rf /app/backend/data/cache/audio/sp
 | `data/openwebui/` (~889 МБ, в основном кэш эмбеддинг-модели `all-MiniLM-L6-v2`) | загруженные файлы + офлайн-модель; при `OFFLINE_MODE=true` без неё RAG не заработает |
 | `.env` (chmod 600) | секреты и значения окружения |
 | `config/searxng/` | настройки поиска |
-| `docker-compose.yml`, `apps/` (relay + docgen + tts), `docs/`, `PLAN.md` | описание сборки |
+| `docker-compose.yml`, `apps/` (relay + docgen + tts), `config/llama-swap/`, `systemd/`, `docs/` | описание сборки (включая конфиг и юнит llama-swap) |
 
 Каталоги `data/gen/` (сгенерированные документы) и `data/tts/` (модель голоса,
 ~61 МБ) в копию не включаются: `data/gen` — временные файлы (живут 24 ч,
@@ -140,7 +145,11 @@ docker compose exec -T postgres pg_dump -U webui -d openwebui \
   | gzip > backups/$(date +%F)/openwebui.sql.gz
 tar -czf backups/$(date +%F)/openwebui-data.tar.gz -C data openwebui
 cp .env config/searxng/settings.yml backups/$(date +%F)/
+cp config/llama-swap/config.yaml systemd/llama-swap.service backups/$(date +%F)/
 ```
+
+Бинарник `bin/llama-swap` в копию не входит (`bin/` под git и вне каталогов бэкапа) —
+на новом хосте брать из архива релиза (см. `docs/PLAN-llama-swap.md`, этап 1).
 
 Если `tar` падает с «Отказано в доступе» на файлах внутри `data/openwebui/cache/` —
 часть кэша HF-моделей скачал контейнер от root (права 600, хосту не читается).
@@ -172,6 +181,10 @@ gunzip -c backups/<дата>/openwebui.sql.gz \
 3. Вернуть каталоги: `data/openwebui` (распаковать `openwebui-data.tar.gz` в `data/`),
    `.env`, `config/searxng/`.
 4. `docker compose up -d` — стек поднимется на восстановленных данных.
+5. llama-swap: положить бинарник `bin/llama-swap` (из архива релиза, в бэкапе его нет),
+   восстановить `config/llama-swap/config.yaml` и `systemd/llama-swap.service`, затем
+   `sudo systemctl enable --now llama-swap` (перед этим убедиться, что llama-роутер
+   остановлен — общий порт 9931). Проверка: `curl -s http://127.0.0.1:9931/health` → `OK`.
 
 Valkey (`data/redis`) в восстановлении не участвует: это кэш и WebSocket-шина,
 при потере содержимого просто пересоздаётся.

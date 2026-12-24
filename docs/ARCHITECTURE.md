@@ -16,32 +16,28 @@
 
 ## 2. Схема
 
-```
-Браузер
-  │  https://192.168.10.10:443 (самоподписанный сертификат, CN/SAN = IP)
-  ▼
-Caddy (хост, systemd; /etc/caddy/Caddyfile)
-  │  handle /gen/* → reverse_proxy 127.0.0.1:8090 (docgen, скачивание файлов)
-  │  иначе reverse_proxy 127.0.0.1:3000, flush_interval -1 (SSE), request_body 2GB,
-  │  лог /var/log/caddy/chat.log
-  ▼
-open-webui (контейнер; 127.0.0.1:3000 → 8080; единственная опубликованная точка)
-  ├─ postgres   (pgvector/pgvector:1.0.0-pg19)  — история чатов, настройки, RAG-векторы
-  ├─ valkey     (valkey/valkey:9-alpine)        — кэш, WebSocket (pub/sub, канал socketio)
-  ├─ searxng    (searxng/searxng:latest)        — веб-поиск, без внешних API-ключей
-  ├─ docling    (docling-serve v1.43.0; 5001 только внутри сети ai)
-  │                                                  — конвертация docx/xlsx/pptx/pdf → markdown
-  ├─ docgen     (локальная сборка apps/docgen; 127.0.0.1:8090 + сеть ai)
-  │     └─ MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen
-  ├─ tts        (локальная сборка apps/tts; порты не публикуются, только сеть ai)
-  │     └─ Piper ru_RU-dmitri-medium: POST /v1/audio/speech (OpenAI-совместимый API)
-  └─ llm-relay  (nginx, host-сеть)
-        │  слушает 172.17.0.1:9931 (адрес docker0), подменяет Host
-        ▼
-     llama-swap на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090)
-        │  одна модель в VRAM одновременно, горячая подмена по запросу
-        ▼
-     GGUF-модели (config/llama-swap/config.yaml, 10 моделей)
+```mermaid
+flowchart TD
+    browser["Браузер"] -->|"https://192.168.10.10:443 — самоподписанный сертификат, CN/SAN = IP"| caddy["Caddy (хост, systemd; /etc/caddy/Caddyfile)"]
+    caddy -->|"handle /gen/* → reverse_proxy 127.0.0.1:8090 (скачивание файлов)"| docgen
+    caddy -->|"иначе reverse_proxy 127.0.0.1:3000, flush_interval -1 (SSE), request_body 2GB, лог /var/log/caddy/chat.log"| owui["open-webui (контейнер; 127.0.0.1:3000 → 8080; единственная опубликованная точка)"]
+    subgraph ai["Сеть ai (bridge)"]
+        pg["postgres (pgvector/pgvector:1.0.0-pg19) — история чатов, настройки, RAG-векторы"]
+        vk["valkey (valkey/valkey:9-alpine) — кэш, WebSocket (pub/sub, канал socketio)"]
+        sx["searxng (searxng/searxng:latest) — веб-поиск, без внешних API-ключей"]
+        dl["docling (docling-serve v1.43.0; 5001 только внутри сети ai) — конвертация docx/xlsx/pptx/pdf → markdown"]
+        docgen["docgen (локальная сборка apps/docgen; 127.0.0.1:8090 + сеть ai)<br>MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen"]
+        tts["tts (локальная сборка apps/tts; порты не публикуются, только сеть ai)<br>Piper ru_RU-dmitri-medium: POST /v1/audio/speech (OpenAI-совместимый API)"]
+    end
+    owui -->|"история, настройки, RAG"| pg
+    owui -->|"WEBSOCKET_MANAGER=redis, db 1"| vk
+    owui -->|"http://searxng:8080/search"| sx
+    owui -->|"DoclingLoader, http://docling:5001"| dl
+    owui -->|"MCP http://docgen:8090/mcp"| docgen
+    owui -->|"http://tts:8000"| tts
+    owui -->|"OpenAI API http://host.docker.internal:9931/v1"| relay["llm-relay (nginx, host-сеть) — слушает 172.17.0.1:9931 (адрес docker0), подменяет Host"]
+    relay -->|"127.0.0.1:9931"| swap["llama-swap на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090) — одна модель в VRAM одновременно, горячая подмена по запросу"]
+    swap --> gguf["GGUF-модели (config/llama-swap/config.yaml, 10 моделей)"]
 ```
 
 Стек-проект не имеет преемственности с `~/Projects/web-ai-chat.old` (написан с нуля).
