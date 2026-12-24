@@ -9,3 +9,10 @@ backups/
 
 # Кэш байт-кода Python (локальные сборки apps/) — не коммитить
 __pycache__/
+
+# Бинарники llama-swap и архивы релизов — не коммитить
+bin/
+
+# Логи и PID-файлы ручной сборки llama-swap (этап миграции, docs/PLAN-llama-swap.md)
+logs/
+run/

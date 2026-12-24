@@ -1,12 +1,13 @@
 # Архитектура: Open WebUI + локальная модель
 
 Дата фиксации: 2026-12-22 (по результатам этапов 1–28 из PLAN.md).
+Обновлено 2026-12-24: переход на llama-swap (docs/PLAN-llama-swap.md).
 Рабочий каталог проекта: `~/Projects/web-ai-chat`.
 
 ## 1. Назначение
 
 Веб-чат Open WebUI с историей, веб-поиском (SearXNG) и анализом веб-страниц,
-работающий на локальной модели через `llama-server` (роутер на том же ПК).
+работающий на локальных моделях через `llama-swap` с горячей подменой (на том же ПК).
 Чтение документов (.docx, .xlsx, .pptx, .pdf) через конвертер Docling,
 генерация документов (.docx, .xlsx, .pptx, .pdf, .txt) в изолированной
 песочнице `docgen` по MCP. Аудио: транскрибация речи (faster-whisper `small`
@@ -37,10 +38,10 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   └─ llm-relay  (nginx, host-сеть)
         │  слушает 172.17.0.1:9931 (адрес docker0), подменяет Host
         ▼
-     llama-роутер на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090)
-        │  llama-server --models-max 1: одна модель в VRAM одновременно
+     llama-swap на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090)
+        │  одна модель в VRAM одновременно, горячая подмена по запросу
         ▼
-     GGUF-модели (пресеты в ~/Projects/llama.cpp-launcher/config/config.ini)
+     GGUF-модели (config/llama-swap/config.yaml, 10 моделей)
 ```
 
 Стек-проект не имеет преемственности с `~/Projects/web-ai-chat.old` (написан с нуля).
@@ -52,7 +53,7 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 | postgres | `pgvector/pgvector:1.0.0-pg19` | bridge `ai` | 5432 (внутренний) | история чатов, RAG, конфиг OWUI |
 | valkey | `valkey/valkey:9-alpine` | bridge `ai` | 6379 (внутренний) | кэш, WebSocket-шина (`WEBSOCKET_MANAGER=redis`, db 1) |
 | searxng | `searxng/searxng:latest` | bridge `ai` | 8080 (внутренний) | веб-поиск (`http://searxng:8080/search?q=<query>&format=json`) |
-| llm-relay | сборка `./apps/relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-роутеру с подменой Host |
+| llm-relay | сборка `./apps/relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-swap с подменой Host |
 | docling | `ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}` (закреплён релизным тегом) | bridge `ai` | 5001 (внутренний) | конвертация docx/xlsx/pptx/pdf → markdown (раздел 13) |
 | docgen | локальная сборка `./apps/docgen` (`web-ai-chat-docgen:1.0`) | bridge `ai` | 127.0.0.1:8090→8090 | песочница генерации документов по MCP (раздел 14) |
 | tts | локальная сборка `./apps/tts` (`web-ai-chat-tts:1.0`, закреплён ID образа) | bridge `ai` | не публикуется | синтез речи, Piper `ru_RU-dmitri-medium` (раздел 15) |
@@ -60,6 +61,11 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 
 Все контейнеры: `restart: no` (ручной запуск), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
 не конкурирует с GPU и моделью на узле 0), healthcheck + лог-ротация json-file 20м×5.
+Исключение (2026-12-23): у `open-webui` — `cpuset: "0-31"` (оба узла). Причина: узел 0
+простаивает по CPU, а транскрибация whisper (CTranslate2, int8) масштабируется по
+потокам — 32 потока вместо 16, ожидаемо ~1,5–1,9×; межузловой доступ к памяти съедает
+часть прироста. Применено живьём через `docker update --cpuset-cpus 0-31` (без пересоздания)
+и зафиксировано в docker-compose.yml.
 `open-webui` стартует только после healthy у postgres, valkey, searxng, docling и tts
 (`depends_on`).
 У searxng урезаны привилегии (`cap_drop: [ALL]`, добавлены только CHOWN/SETGID/SETUID).
@@ -70,14 +76,14 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   `flush_interval -1` обязателен для SSE-стриминга ответов чата; read-таймауты обнулены
   (долгие генерации), `request_body max_size 2GB` (загрузка файлов в чат).
 - **OWUI → модель**: подключение OpenAI `http://host.docker.internal:9931/v1`.
-  Прямой доступ контейнера к роутеру невозможен: роутер слушает только loopback
-  `127.0.0.1:9931` и отклоняет чужой `Host`-заголовок (403). Поэтому добавлен
-  `llm-relay`: nginx в host-сети слушает `172.17.0.1:9931` — именно в этот адрес
-  внутри контейнеров резолвится `host.docker.internal` (через `extra_hosts:
-  host-gateway`) — и пересылает запросы на роутер с `Host: 127.0.0.1:9931`.
-  В LAN наружу не торчит (`172.17.0.1` доступен только с хоста и из контейнеров).
-  CORS роутера указывает на устаревший `https://192.168.10.10:8443` — не мешает:
-  OWUI ходит в API серверной стороной, из браузера запросов на 9931 нет.
+  Прямой доступ контейнера к llama-swap невозможен: swap слушает только loopback
+  `127.0.0.1:9931`. Поэтому добавлен `llm-relay`: nginx в host-сети слушает
+  `172.17.0.1:9931` — именно в этот адрес внутри контейнеров резолвится
+  `host.docker.internal` (через `extra_hosts: host-gateway`) — и пересылает
+  запросы на `127.0.0.1:9931`. В LAN наружу не торчит (`172.17.0.1` доступен
+  только с хоста и из контейнеров). CORS у моделей swap задан на
+  `https://192.168.10.10` — не мешает: OWUI ходит в API серверной стороной,
+  из браузера запросов на 9931 нет.
 - **WebSocket**: socket.io смонтирован в `/ws` (main.py:793), то есть
   `wss://192.168.10.10/ws/socket.io/?EIO=4&transport=websocket`; через Valkey-менеджер
   (pub/sub, канал `socketio`). Проверено через Caddy: polling-хендшейк, апгрейд до
@@ -134,20 +140,33 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 - Сертификат Caddy: `/etc/caddy/llama-cert.pem` + `/etc/caddy/llama-key.pem`
   (самоподписанный, действует до 19.11.2027).
 
-## 7. Модели и роутер
+## 7. Модели и llama-swap
 
-- Роутер `llama-router.sh` (`~/Projects/llama.cpp-launcher`) → `llama-server
-  --models-preset config/config.ini --models-max 1` на `127.0.0.1:9931`.
-- Одна модель в VRAM одновременно; смена модели = выгрузка текущей + загрузка новой
-  со сбросом кэша промптов. Роутер **общий** с CLI-сессиями — переключение в чате
-  влияет и на них.
-- Пресеты (2026-12-21): `qwen3-coder-next`, `qwen3.6-35b-a3b`, `qwen3.8-flash-next`,
-  `qwen4-35b-a3b-q4-k-xl`, `qwen4-35b-a3b-ud-iq4-xs`, `swift-qwen4-35b-a3b-iq4-xs`
-  (актуальный список — `GET /v1/models` роутера).
-- Эмбеддинги RAG — офлайн-модель внутри контейнера OWUI (CPU), НЕ через роутер:
+- llama-swap v286 (`web-ai-chat/bin/llama-swap`, в git не входит) слушает
+  `127.0.0.1:9931`; конфиг — `config/llama-swap/config.yaml` (под версионным
+  контролем). Модель запускается как дочерний `llama-server` на выделенном
+  порту (макросы `${PORT}`/`${MODEL_ID}`); swap сам подменяет модель по запросу.
+  Запуск на время миграции — вручную (nohup, лог `logs/llama-swap.log`, PID в
+  `run/llama-swap.pid`); systemd-юнит — отдельная задача.
+- Одна модель в VRAM одновременно (`matrix` не задан — по умолчанию так);
+  смена модели = выгрузка текущей + загрузка новой со сбросом кэша промптов.
+  Сервис **общий** с CLI-сессиями (cc-proxy → `127.0.0.1:9931`) — переключение
+  в чате влияет и на них.
+- Модели (2026-12-24, 10 записей): `qwen3.6-35b-a3b`, `qwen3.8-flash-next`,
+  `swift-qwen3.8-flash-next`, `qwen4-35b-a3b-ud-iq4-xs`, `qwen4-35b-a3b-q4-k-xl`,
+  `swift-qwen4-35b-a3b-iq4-xs`, `swift-qwen4-35b-a3b-iq4-xs-nl`,
+  `swift-qwen4-35b-a3b-q8-k-xl`, `qwen3-coder-next`, `qwen3-vl-8b`
+  (актуальный список — `GET /v1/models`). Имена сохранены как model id прежних
+  пресетов `config.ini` — потребители не переименовывались.
+- Глобально: `ttl = 360` с (не меньше `KEEP_WARM=360` у cc-proxy), `hooks.preload` —
+  прогрев `swift-qwen4-35b-a3b-iq4-xs` при старте. Параметры команд — из
+  пресетов `config.ini` (numactl, engram-шарды, `override-tensor`, MTP);
+  окружение задано явно: `GGML_OP_OFFLOAD_MIN_BATCH=128` всем,
+  `LLAMA_ARG_THINK_BUDGET_MESSAGE` — 5 моделям семейства qwen4.
+- Эмбеддинги RAG — офлайн-модель внутри контейнера OWUI (CPU), НЕ через swap:
   иначе каждый RAG-запрос инициировал бы смену модели.
-- Tool calling: пресетам задан `--jinja`; поддержка вызова инструментов проверена
-  живым тестом для `qwen4-35b-a3b-ud-iq4-xs` (этапы 6–7).
+- Tool calling: моделям задан `--jinja`; поддержка вызова инструментов проверена
+  живым тестом для `qwen4-35b-a3b-ud-iq4-xs` (этапы 6–7 PLAN.md).
 
 ## 8. Чаты и история
 
@@ -202,7 +221,8 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   вход ограничен `TTS_MAX_INPUT_CHARS` (20000 знаков, 400 при превышении),
   синтез сериализован (один воркер uvicorn + `threading.Lock`) — этап 27.
 - Наружу из stacks торчит только 443 (Caddy) + loopback 3000 и loopback 8090 (docgen);
-  postgres/valkey/searxng/docling/tts/роутер наружу не опубликованы.
+  postgres/valkey/searxng/docling/tts наружу не опубликованы; llama-swap слушает
+  только loopback `127.0.0.1:9931` (доступ из контейнеров — через llm-relay).
 - HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy` задаёт Caddy.
 - Сертификат самоподписанный: браузер показывает предупреждение, пока корневой
   сертификат не добавлен в доверенные (см. RUNBOOK).
@@ -269,6 +289,15 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
 для модели с нативным function calling (этап 12). Обновление кэша моделей —
 `GET /api/models?refresh=true`.
 
+Дополнительно с 2026-12-24 (миграция на llama-swap, `docs/PLAN-llama-swap.md`)
+есть выделенная VLM `qwen3-vl-8b` — для видео, массовых зрительных сессий и
+максимального качества восприятия (энкодер на GPU); текстовые модели сохраняют
+mmproj для «зрения без свапа» (см. раздел 7). Для неё заведена вторая строка-
+переопределение (`base_model_id: null`, `params: {}` — поле обязательно, без
+него 422) с теми же capabilities `{"video_input": true, "file_context": true}`.
+Проверено (этап 4): изображение → верный ответ, три кадра → верный порядок;
+VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
+
 ### Закрепление образа Open WebUI
 
 Образ OWUI закреплён релизным тегом версии: `ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}`
@@ -286,7 +315,9 @@ open-webui (контейнер; 127.0.0.1:3000 → 8080; единственна�
   слушает `5001` только внутри сети `ai`, наружу не публикуется. Healthcheck —
   `http://127.0.0.1:5001/health` (первый старт до ~90 с).
 - Включение (этап 17, значения в БД): `rag.content_extraction_engine=docling`;
-  `rag.file.allowed_extensions` — 53 расширения; `rag.file.max_size` — 10 МБ.
+  `rag.file.allowed_extensions` — 53 расширения; `rag.file.max_size` — 25 МБ
+  (2026-12-23, по запросу пользователя — было 10 МБ; изменено через API
+  `POST /api/v1/retrieval/config/update`).
 - Путь: OWUI (DoclingLoader) → `http://docling:5001/v1/convert/file/async` →
   markdown → индексация в RAG как обычно. Текст (.txt/.log/.csv/.yaml и т.п.)
   через Docling не проходит — его читает встроенный загрузчик OWUI.

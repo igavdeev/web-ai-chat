@@ -1,0 +1,38 @@
+# Пример systemd-юнита для llama-swap (горячая подмена моделей, 127.0.0.1:9931).
+#
+# Установка (от root):
+#   sudo cp systemd/llama-swap.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now llama-swap
+#
+# Пути рассчитаны на проект в /home/igavdeev/Projects/web-ai-chat — при другом
+# месте расположения заменить WorkingDirectory, ExecStart и User.
+# Логи — в журнале: journalctl -u llama-swap (ручной запуск через nohup писал
+# в logs/llama-swap.log; юнит и ручной запуск одновременно не используются).
+#
+# ВНИМАНИЕ: llama-роутер (llama-router.sh) и llama-swap делят одну видеокарту
+# и порт 9931 — одновременно не запускать. Перед включением юнита убедиться,
+# что роутер остановлен (llama-router.sh stop).
+
+[Unit]
+Description=llama-swap: горячая подмена локальных моделей llama.cpp (127.0.0.1:9931)
+Documentation=file:/home/igavdeev/Projects/web-ai-chat/docs/ARCHITECTURE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=igavdeev
+WorkingDirectory=/home/igavdeev/Projects/web-ai-chat
+ExecStart=/home/igavdeev/Projects/web-ai-chat/bin/llama-swap \
+    -config /home/igavdeev/Projects/web-ai-chat/config/llama-swap/config.yaml \
+    -listen 127.0.0.1:9931
+Restart=on-failure
+RestartSec=5
+# Дочерние llama-server живут в том же cgroup: при остановке сигнал уходит
+# всей группе (KillMode=control-group по умолчанию), VRAM освобождается.
+# 90 с — запас на выгрузку тяжёлой модели.
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

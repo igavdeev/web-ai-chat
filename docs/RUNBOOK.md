@@ -6,6 +6,8 @@
 ## 1. Запуск и остановка
 
 Запуск ручной (`restart: no` у всех сервисов — после перезагрузки хоста стек сам не поднимется).
+Исключение — llama-swap: systemd-юнит `llama-swap.service` включён в автозапуск
+(`systemctl start|stop|restart|status llama-swap`, логи — `journalctl -u llama-swap`).
 
 ```bash
 cd ~/Projects/web-ai-chat
@@ -17,10 +19,17 @@ docker compose down               # остановка (данные в ./data �
 
 Полный цикл `down` → `up` историю не теряет (проверено этапом 5).
 
-Зависимость от llama-роутера: чат отвечает только пока роутер `~/Projects/llama.cpp-launcher`
-запущен и слушает `127.0.0.1:9931`. Стек от его отсутствия не падает, но запросы к модели
-вернут ошибку. `llm-relay` (nginx в host-сети) нужно поднимать вместе со стеком — он входит
-в compose.
+Зависимость от llama-swap (с 2026-12-24, `docs/PLAN-llama-swap.md`): чат отвечает только
+пока активен `llama-swap.service` и слушает `127.0.0.1:9931` (при старте прогревается
+модель по умолчанию — preload, ~10 с). Стек от его отсутствия не падает, но запросы
+к модели вернут ошибку. cc-proxy и GPU-монитор (нужны для Claude Code) в стек не входят —
+их поднимает на хосте `llama-router.sh proxy start` (`~/Projects/llama.cpp-launcher`).
+`llm-relay` (nginx в host-сети) поднимается вместе со стеком — он входит в compose.
+
+ВНИМАНИЕ: llama-роутер (`llama-router.sh start`) и llama-swap используют одну видеокарту
+и порт `127.0.0.1:9931` — одновременно их запускать нельзя. Миграция завершена 2026-12-24,
+роутер выведен из работы; запуск роутера — это откат (см. `docs/PLAN-llama-swap.md`,
+«Механизм отката»).
 
 ## 2. Доступ
 
@@ -172,9 +181,9 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | Симптом | Действие |
 |---|---|
 | `docker compose ps` — контейнер не healthy | `docker compose logs <сервис>`; у postgres/valkey/searxng есть healthcheck, у open-webui `start_period: 60s` — подождать минуту после чистого старта |
-| Чат отвечает ошибкой подключения к модели | Проверить роутер: `curl -s http://127.0.0.1:9931/v1/models`; затем relay: `docker compose exec open-webui python3 -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:9931/v1/models').read()[:200])"` |
+| Чат отвечает ошибкой подключения к модели | Проверить swap: `systemctl status llama-swap`, `curl -s http://127.0.0.1:9931/health`, `curl -s http://127.0.0.1:9931/v1/models`; затем relay: `docker compose exec open-webui python3 -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:9931/v1/models').read()[:200])"` |
 | В чате нет инструментов поиска/анализа | В БД должно быть `web.search.enable=true` (админка → Настройки → Веб-поиск); модель должна поддерживать tool calling |
-| Модель в чате сменилась не на ту / долгий первый ответ | Смена модели в выпадающем списке = выгрузка/загрузка роутером (минуты, сброс кэша промптов). Вернуть активную модель вручную; учесть, что роутер общий с CLI-сессиями |
+| Модель в чате сменилась не на ту / долгий первый ответ | Смена модели в выпадающем списке = llama-swap: выгрузка текущей + загрузка новой (5–84 с в зависимости от модели — замеры в `docs/PLAN-llama-swap.md`, этап 3; кэш промптов сбрасывается). Вернуть активную модель вручную; сервис общий с CLI-сессиями (cc-proxy) — переключение в чате влияет и на них |
 | Загрузка аудио/видео не транскрибируется | Конвейер включён (этап 12): в БД `audio.stt.supported_content_types = ["audio/*", "video/*"]`, whisper-модель `small` лежит в `data/openwebui/cache/whisper/models`. Если не транскрибируется — проверить эти значения в таблице `config` и наличие каталога модели. Учтите: для mp4 при `video_input=true` приоритет у кадрового пути (модель видит кадры), транскрипт внедряется для mkv/mp3 и других нетипичных для vision контейнеров |
 | Ошибка вида «HF_HUB_OFFLINE» / модель не скачана | Контейнер работает в `OFFLINE_MODE=true` и в интернет не выйдет: файлы нужно положить в `data/openwebui/cache/` на хосте заранее |
 | docling не healthy / документы не читаются | Первый старт до ~90 с; `docker compose logs docling`. В БД должно быть `rag.content_extraction_engine=docling`. Текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI, не Docling |
@@ -196,4 +205,9 @@ docker compose exec -T tts python3 -c "import urllib.request; print(urllib.reque
 docker compose exec -T open-webui du -sh /app/backend/data/cache/audio/speech  # размер кэша озвучивания
 ls -la data/gen/                                                  # сгенерированные файлы
 docker compose exec open-webui du -sh /app/backend/data/*         # размер томов изнутри
+systemctl status llama-swap                                      # состояние llama-swap (юнит, логи journalctl -u llama-swap)
+curl -s http://127.0.0.1:9931/health                             # живость llama-swap
+curl -s http://127.0.0.1:9931/running                            # какая модель в VRAM, состояние, ttl
+curl -s -X POST http://127.0.0.1:9931/api/models/unload/<model_id>  # выгрузить модель, не ждать TTL
+~/Projects/llama.cpp-launcher/llama-router.sh proxy status        # cc-proxy + GPU-монитор (для Claude Code)
 ```
