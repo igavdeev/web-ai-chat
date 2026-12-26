@@ -157,7 +157,9 @@ flowchart TD
   пресетов `config.ini` — потребители не переименовывались.
 - Глобально: `ttl = 300` с (выше `KEEP_WARM=240` у cc-proxy — прогрев классификатора
   приходит раньше истечения ttl, модель не выгружается между прогревами),
-  `hooks.preload` — прогрев `swift-qwen4-35b-a3b-iq4-xs` при старте. Параметры команд — из
+  `hooks.preload` отключён (2026-12-26): модели не прогреваются на старте swap, а стартуют
+  по первому запросу — он будет медленным (холодный старт, 5–84 с по замерам этапа 3
+  `docs/PLAN-llama-swap.md`). Параметры команд — из
   пресетов `config.ini` (numactl, engram-шарды, `override-tensor`, MTP);
   окружение задано явно: `GGML_OP_OFFLOAD_MIN_BATCH=128` всем,
   `LLAMA_ARG_THINK_BUDGET_MESSAGE` — 5 моделям семейства qwen4.
@@ -165,6 +167,10 @@ flowchart TD
   иначе каждый RAG-запрос инициировал бы смену модели.
 - Tool calling: моделям задан `--jinja`; поддержка вызова инструментов проверена
   живым тестом для `qwen4-35b-a3b-ud-iq4-xs` (этапы 6–7 PLAN.md).
+- Риск: абсолютный путь к `llama-server` в `cmd` всех 10 моделей зашит в конфиг swap и
+  не связан с `build-variants.conf` роутера — после смены варианта сборки
+  (`update-llama.cpp.sh --use`) проверить `/home/igavdeev/Projects/llama.cpp/build/bin/llama-server --version`
+  и при расхождении поправить `cmd` в `config/llama-swap/config.yaml` (подробнее — RUNBOOK §7).
 
 ## 8. Чаты и история
 

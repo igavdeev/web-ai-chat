@@ -112,7 +112,11 @@ services:
     # (это значение по умолчанию у DOCLING_SERVER_URL в Open WebUI).
     image: ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}
     restart: no
-    cpuset: "8-15,24-31"
+    # 2026-12-24: cpuset расширен с 8-15,24-31 до 0-31 — конвертация крупных PDF
+    # (например, 262 страницы) упирается в CPU (torch, TableFormer), узел 0 в это
+    # время занят в основном GPU-инференсом llama-server. Применено живьём через
+    # docker update --cpuset-cpus 0-31 (без пересоздания контейнера).
+    cpuset: "0-31"
     networks: [ai]
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/health', timeout=5)\""]

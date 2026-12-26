@@ -20,16 +20,17 @@ docker compose down               # остановка (данные в ./data �
 Полный цикл `down` → `up` историю не теряет (проверено этапом 5).
 
 Зависимость от llama-swap (с 2026-12-24, `docs/PLAN-llama-swap.md`): чат отвечает только
-пока активен `llama-swap.service` и слушает `127.0.0.1:9931` (при старте прогревается
-модель по умолчанию — preload, ~10 с). Стек от его отсутствия не падает, но запросы
-к модели вернут ошибку. cc-proxy и GPU-монитор (нужны для Claude Code) в стек не входят —
+пока активен `llama-swap.service` и слушает `127.0.0.1:9931`. Модели не прогреваются
+заранее (хук preload отключён в `config/llama-swap/config.yaml`) — стартуют по первому
+запросу, он будет медленным (холодный старт модели). Стек от его отсутствия не падает,
+но запросы к модели вернут ошибку. cc-proxy и GPU-монитор (нужны для Claude Code) в стек не входят —
 их поднимает на хосте `llama-router.sh proxy start` (`~/Projects/llama.cpp-launcher`).
 `llm-relay` (nginx в host-сети) поднимается вместе со стеком — он входит в compose.
 
 Конфигурация моделей — `config/llama-swap/config.yaml` (под git; бинарник `bin/llama-swap`
 под git не попадает). После правки конфига: проверить `bin/llama-swap -config
 config/llama-swap/config.yaml -validate`, затем применить `sudo systemctl restart llama-swap`
-и убедиться в `journalctl -u llama-swap` (preload прогреет модель по умолчанию ~10 с).
+и убедиться в `journalctl -u llama-swap`.
 
 ВНИМАНИЕ: llama-роутер (`llama-router.sh start`) и llama-swap используют одну видеокарту
 и порт `127.0.0.1:9931` — одновременно их запускать нельзя. Миграция завершена 2026-12-24,
