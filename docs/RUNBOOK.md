@@ -186,6 +186,13 @@ gunzip -c backups/<дата>/openwebui.sql.gz \
    восстановить `config/llama-swap/config.yaml` и `systemd/llama-swap.service`, затем
    `sudo systemctl enable --now llama-swap` (перед этим убедиться, что llama-роутер
    остановлен — общий порт 9931). Проверка: `curl -s http://127.0.0.1:9931/health` → `OK`.
+6. Строки-переопределения моделей OWUI (нужны, если БД создана заново или дамп их не
+   содержит — дамп 2026-12-24 их содержит): пересоздать `qwen4-35b-a3b-ud-iq4-xs` и
+   `qwen3-vl-8b` телами из `config/owui/models-overrides.json`
+   (`POST /api/v1/models/create` с ключом администратора `OWUI_API_KEY`; поле `params`
+   обязательно — без него 422), затем обновить кэш моделей `GET /api/models?refresh=true`.
+   Без этих строк чат не позовёт VLM для видео и пропустит RAG-инъекцию файлов для
+   `qwen4-35b-a3b-ud-iq4-xs` (ARCHITECTURE §12).
 
 Valkey (`data/redis`) в восстановлении не участвует: это кэш и WebSocket-шина,
 при потере содержимого просто пересоздаётся.
@@ -207,6 +214,7 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | Транскрипт не на русском / язык определён неверно | В окружении open-webui должен быть `WHISPER_LANGUAGE=ru` (читается при импорте — правка env требует `docker compose up -d --force-recreate open-webui`); проверить: `docker compose exec open-webui printenv WHISPER_LANGUAGE` |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | Нужно сбросить пароль администратора | Через БД: `UPDATE "user" SET role='admin' WHERE email='…'` либо пересоздать первого пользователя при `ENABLE_SIGNUP=true` (временно, потом вернуть `false`) |
+| Модель не стартует после смены варианта сборки llama.cpp | Пути к `llama-server` в `cmd` конфига swap абсолютные и не следуют за `build-variants.conf`: после `update-llama.cpp.sh --use` проверить `/home/igavdeev/Projects/llama.cpp/build/bin/llama-server --version`; при расхождении — поправить `cmd` в `config/llama-swap/config.yaml`, прогнать `-validate` и `sudo systemctl restart llama-swap` |
 
 ## 8. Полезные команды
 
@@ -223,5 +231,7 @@ systemctl status llama-swap                                      # состоя�
 curl -s http://127.0.0.1:9931/health                             # живость llama-swap
 curl -s http://127.0.0.1:9931/running                            # какая модель в VRAM, состояние, ttl
 curl -s -X POST http://127.0.0.1:9931/api/models/unload/<model_id>  # выгрузить модель, не ждать TTL
+bin/llama-swap -config config/llama-swap/config.yaml -validate       # проверка конфига перед рестартом swap
+curl -s http://127.0.0.1:9931/v1/models | head -c 200                # smoke после рестарта swap: список моделей (загрузка модели — первый запрос чата, preload отключён)
 ~/Projects/llama.cpp-launcher/llama-router.sh proxy status        # cc-proxy + GPU-монитор (для Claude Code)
 ```

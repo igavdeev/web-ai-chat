@@ -1,0 +1,43 @@
+{
+  "_comment": "Строки-переопределения моделей Open WebUI, созданные через POST /api/v1/models/create (живут только в БД; здесь — эталон для пересоздания при восстановлении без БД, см. docs/RUNBOOK.md §6). Каждое значение — тело запроса; ключ — model id. Источник: дамп backups/2026-12-24/openwebui.sql.gz (таблица model_version, последняя версия каждой строки). Поле params обязательно — без него 422. file_context обязателен для RAG-инъекции файлов (ARCHITECTURE §12).",
+  "qwen4-35b-a3b-ud-iq4-xs": {
+    "id": "qwen4-35b-a3b-ud-iq4-xs",
+    "name": "qwen4-35b-a3b-ud-iq4-xs",
+    "base_model_id": null,
+    "params": {},
+    "meta": {
+      "profile_image_url": null,
+      "background_image_url": null,
+      "description": null,
+      "i18n": null,
+      "capabilities": {
+        "video_input": true,
+        "file_context": true
+      },
+      "knowledge": null,
+      "subagents": null,
+      "voice": null,
+      "voice_avatar": null
+    }
+  },
+  "qwen3-vl-8b": {
+    "id": "qwen3-vl-8b",
+    "name": "qwen3-vl-8b",
+    "base_model_id": null,
+    "params": {},
+    "meta": {
+      "profile_image_url": null,
+      "background_image_url": null,
+      "description": null,
+      "i18n": null,
+      "capabilities": {
+        "video_input": true,
+        "file_context": true
+      },
+      "knowledge": null,
+      "subagents": null,
+      "voice": null,
+      "voice_avatar": null
+    }
+  }
+}
