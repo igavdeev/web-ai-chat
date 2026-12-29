@@ -4,8 +4,9 @@ name: web-ai-chat
 # + Docling (конвертер документов, этап 17) + docgen (песочница генерации
 # документов, этап 18) + tts (синтез речи, этап 24).
 # Запуск ручной (restart: no). Контейнеры на NUMA-узле 1 (CPU 8-15,24-31),
-# чтобы не конкурировать с GPU и моделью на узле 0; исключение — open-webui
-# (2026-12-23: cpuset 0-31, оба узла — ускорение транскрибации whisper).
+# чтобы не конкурировать с GPU и моделью на узле 0. Расширения cpuset до 0-31
+# (2026-12-23: open-webui, docling) отменены 2026-12-29: транскрибация вынесена
+# в GPU-контейнер whisper под llama-swap (этап 35), узел 0 снова занят swap'ом.
 
 services:
   postgres:
@@ -113,10 +114,10 @@ services:
     image: ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}
     restart: no
     # 2026-12-24: cpuset расширен с 8-15,24-31 до 0-31 — конвертация крупных PDF
-    # (например, 262 страницы) упирается в CPU (torch, TableFormer), узел 0 в это
-    # время занят в основном GPU-инференсом llama-server. Применено живьём через
-    # docker update --cpuset-cpus 0-31 (без пересоздания контейнера).
-    cpuset: "0-31"
+    # (например, 262 страницы) упирается в CPU (torch, TableFormer). 2026-12-29:
+    # откат к 8-15,24-31 (общий cpuset стека — узел 1); при заметном замедлении
+    # крупных PDF можно вернуть 0-31 через docker update --cpuset-cpus 0-31.
+    cpuset: "8-15,24-31"
     networks: [ai]
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/health', timeout=5)\""]
@@ -212,6 +213,13 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  # ComfyUI (этапы 30–33) убран из compose: контейнер поднимает и выгружает
+  # llama-swap (модель `comfyui`, /upstream/comfyui/, см. ~/projects/
+  # llama.cpp-launcher/config/llama-swap.yaml) — ленивый старт по запросу и
+  # взаимоисключение с LLM из-за VRAM-стены. Образ по-прежнему собирается из
+  # apps/comfyui/Dockerfile вручную: docker build -t web-ai-chat-comfyui:1.0
+  # apps/comfyui. Данные — ./data/comfyui на хосте (та же раскладка томов).
+
   open-webui:
     # Образ закреплён релизным тегом версии (решение этапа 14 о закреплении по дайджесту
     # заменено 2026-12-21): тег `main` — движущийся, релизные теги стабильны.
@@ -219,11 +227,11 @@ services:
     # на bind mount хоста, смена образа историю не затрагивает.
     image: ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}
     restart: no
-    # Исключение из правила «узел 1» (2026-12-23): добавлены ядра узла 0 (0-7,16-23) —
-    # узел 0 простаивает по CPU (llama-server ~37 % одного ядра), whisper `small`
-    # (CTranslate2, int8) масштабируется по потокам: 32 потока вместо 16, ожидаемо ~1,5–1,9×
-    # к скорости транскрибации. Межузловой доступ к памяти съедает часть прироста.
-    cpuset: "0-31"
+    # 2026-12-23: cpuset расширялся до 0-31 (whisper `small` на CPU масштабировался
+    # по потокам). С этапа 35 (2026-12-29) локальный whisper не используется
+    # (audio.stt.engine=openai, транскрибация — в GPU-контейнере под llama-swap),
+    # расширение отменено — общий cpuset стека, узел 1.
+    cpuset: "8-15,24-31"
     networks: [ai]
     environment:
       # Этап 26: форсирование русского языка whisper `small`. Автоопределение
@@ -233,7 +241,14 @@ services:
       # деградированное английское аудио, не русское). Ключ конфига для языка отсутствует
       # (только env, config.py:1616, читается при импорте) — применяется
       # пересозданием контейнера. Пустое значение = автоопределение.
+      # С этапа 35 не действует (движок openai — язык форсирует сервер whisper);
+      # сохранён для возможного отката на локальный whisper.
       WHISPER_LANGUAGE: ru
+      # Этап 35: транскрибация вынесена в GPU-контейнер whisper (llama-swap),
+      # движок OWUI — openai (audio.stt.engine). Таймаут HTTP-клиента OWUI к
+      # внешнему STT-эндпоинту по умолчанию 300 с (env.py) — на длинных
+      # записях не хватает; поднято до 3600 с (релей держит 3600 с).
+      AIOHTTP_CLIENT_TIMEOUT: "3600"
     extra_hosts:
       - "host.docker.internal:host-gateway"  # → 172.17.0.1; роутер на 127.0.0.1:9931 — через llm-relay (этап 4)
     depends_on:

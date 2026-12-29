@@ -1,0 +1,17 @@
+# Транскрибация речи на GPU (этап 35 PLAN.md).
+# faster-whisper 1.2.1 — та же версия, что стоит в контейнере OWUI (ранее
+# локальный whisper в OWUI работал на ней же, CPU).
+# ctranslate2 — бэкенд выполнения; колёса PyPI не несут CUDA-библиотеки,
+# поэтому cuBLAS и cuDNN 9 ставятся отдельными колёсами NVIDIA (см. Dockerfile).
+faster-whisper==1.2.1
+# Версии зафиксированы по живому контейнеру OWUI (там связка проверена):
+# av 19.x ломает faster-whisper 1.2.1 (open() без metadata_errors),
+# ctranslate2 4.9.x не проверялся — берём 4.8.5 как у OWUI.
+ctranslate2==4.8.5
+av==14.0.1
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*
+fastapi
+uvicorn
+python-multipart
+huggingface_hub

@@ -2,6 +2,8 @@
 
 Дата фиксации: 2026-12-22 (по результатам этапов 1–28 из PLAN.md).
 Обновлено 2026-12-24: переход на llama-swap (docs/PLAN-llama-swap.md).
+Обновлено 2026-12-29: генерация изображений ComfyUI (этапы 30–33, раздел 16),
+правка документов docgen (этап 34), GPU-транскрибация whisper (этап 35).
 Рабочий каталог проекта: `~/projects/web-ai-chat`.
 
 ## 1. Назначение
@@ -10,8 +12,10 @@
 работающий на локальных моделях через `llama-swap` с горячей подменой (на том же ПК).
 Чтение документов (.docx, .xlsx, .pptx, .pdf) через конвертер Docling,
 генерация документов (.docx, .xlsx, .pptx, .pdf, .txt) в изолированной
-песочнице `docgen` по MCP. Аудио: транскрибация речи (faster-whisper `small`
-с форсированным русским) и синтез речи (сервис `tts` на Piper) — раздел 15.
+песочнице `docgen` по MCP. Генерация изображений — Flux.1-schnell в контейнере
+ComfyUI под управлением llama-swap (раздел 16). Аудио: транскрибация речи
+(GPU-контейнер whisper large-v3-turbo под управлением llama-swap) и синтез
+речи (сервис `tts` на Piper) — раздел 15.
 Доступ — `https://192.168.10.10` через Caddy на хосте.
 
 ## 2. Схема
@@ -36,9 +40,11 @@ flowchart TD
     owui -->|"DoclingLoader, http://docling:5001"| dl
     owui -->|"MCP http://docgen:8090/mcp"| docgen
     owui -->|"http://tts:8000"| tts
-    owui -->|"OpenAI API http://host.docker.internal:9931/v1"| relay["llm-relay (nginx, host-сеть) — слушает 172.17.0.1:9931 (адрес docker0), подменяет Host"]
-    relay -->|"127.0.0.1:9931"| swap["llama-swap на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090) — одна модель в VRAM одновременно, горячая подмена по запросу"]
+    owui -->|"OpenAI API и /upstream/comfyui/, /upstream/whisper/ — http://host.docker.internal:9931"| relay["llm-relay (nginx, host-сеть) — слушает 172.17.0.1:9931 (адрес docker0), подменяет Host, пробрасывает WS-upgrade"]
+    relay -->|"127.0.0.1:9931"| swap["llama-swap на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090) — один GPU-потребитель в VRAM одновременно, горячая подмена по запросу"]
     swap --> gguf["GGUF-модели (~/projects/llama.cpp-launcher/config/llama-swap.yaml, 10 моделей)"]
+    swap -->|"docker run по запросу, unlisted"| comfy["comfyui (web-ai-chat-comfyui:1.0) — Flux.1-schnell txt2img, генерация изображений, раздел 16"]
+    swap -->|"docker run по запросу, unlisted"| whisper["whisper (web-ai-chat-whisper:1.0) — faster-whisper large-v3-turbo, транскрибация, раздел 15"]
 ```
 
 Стек-проект не имеет преемственности с прежним проектом (написан с нуля; каталог
@@ -59,14 +65,16 @@ flowchart TD
 
 Все контейнеры: `restart: no` (ручной запуск), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
 не конкурирует с GPU и моделью на узле 0), healthcheck + лог-ротация json-file 20м×5.
-Исключение (2026-12-23): у `open-webui` — `cpuset: "0-31"` (оба узла). Причина: узел 0
-простаивает по CPU, а транскрибация whisper (CTranslate2, int8) масштабируется по
-потокам — 32 потока вместо 16, ожидаемо ~1,5–1,9×; межузловой доступ к памяти съедает
-часть прироста. Применено живьём через `docker update --cpuset-cpus 0-31` (без пересоздания)
-и зафиксировано в docker-compose.yml.
+Расширения cpuset до 0-31 (2026-12-23: open-webui и docling — под CPU-транскрибацию
+whisper и крупные PDF) отменены 2026-12-29: транскрибация вынесена в GPU-контейнер
+whisper (этап 35), общий cpuset — узел 1.
 `open-webui` стартует только после healthy у postgres, valkey, searxng, docling и tts
 (`depends_on`).
 У searxng урезаны привилегии (`cap_drop: [ALL]`, добавлены только CHOWN/SETGID/SETUID).
+
+GPU-контейнеры `comfyui` и `whisper` в compose не входят — их жизненным циклом
+управляет llama-swap (`docker run` по запросу, `cpuset-cpus 0-7,16-23` — узел 0,
+`unlisted: true`); разделы 7 и 16.
 
 ## 4. Сетевые пути (важные детали)
 
@@ -101,6 +109,12 @@ flowchart TD
   `Authorization: Bearer <ключ-заглушка>` обязателен, сам сервис ключ не проверяет.
   Наружу tts не опубликован; браузер с сервисом не общается — озвучивание идёт
   через `POST /api/v1/audio/speech` самого OWUI (раздел 15).
+- **OWUI → comfyui/whisper**: через тот же релей и llama-swap —
+  `http://host.docker.internal:9931/upstream/comfyui/` (генерация изображений,
+  раздел 16) и `.../upstream/whisper/v1` (транскрибация, раздел 15). Релей
+  пробрасывает WS-upgrade: клиент ComfyUI в OWUI сначала открывает WS
+  `/ws?clientId=...` — без этого холодный старт модели ломался бы. Браузер
+  напрямую с этими контейнерами не общается.
 
 ## 5. Данные (тома в `./data`)
 
@@ -111,6 +125,8 @@ flowchart TD
 | `data/redis` | `/data` | AOF + RDB Valkey (кэш, WebSocket-события) | ~2 МБ |
 | `data/gen` | `/gen` (docgen) | сгенерированные документы; автоочистка — файлы старше 24 ч | ~0,4 МБ |
 | `data/tts` | `/models:ro` (tts) | голосовая модель Piper `ru_RU-dmitri-medium.onnx` + `.onnx.json` (61 МБ); в образ не запекается, скачивается заранее | ~61 МБ |
+| `data/comfyui` | `/comfyui/{models,input,output,user}` (comfyui) | веса Flux.1-schnell (~18,2 ГБ: unet GGUF Q8, t5xxl fp8, clip_l, VAE); в образ не запекаются | ~18,2 ГБ |
+| `data/whisper` | `/models` (whisper) | faster-whisper large-v3-turbo (~1,6 ГБ); в образ не запекается | ~1,6 ГБ |
 | `config/searxng` | `/etc/searxng` | настройки SearXNG (в каталоге проекта, не том) | — |
 
 ВНИМАНИЕ: при `OFFLINE_MODE=true` контейнер OWUI не выходит в интернет, поэтому каталог
@@ -132,9 +148,14 @@ flowchart TD
   `ENABLE_SIGNUP=false`, `DEFAULT_USER_ROLE=pending`, `WEBSOCKET_MANAGER=redis`,
   `web.search.enable=true`, `web.search.engine=searxng`, `web.search.result_count=6`,
   подключение модели `http://host.docker.internal:9931/v1`; аудио (раздел 15):
-  `audio.stt.whisper_model=small` + env `WHISPER_LANGUAGE=ru` у open-webui,
-  `audio.tts.engine=openai`, `audio.tts.openai.api_base_url=http://tts:8000/v1`,
-  `audio.tts.model=audio.tts.voice=ru_RU-dmitri-medium`, `audio.tts.split_on=punctuation`.
+  `audio.stt.engine=openai`, `audio.stt.openai.api_base_url=http://host.docker.internal:9931/upstream/whisper/v1`,
+  `audio.stt.model=large-v3-turbo`, `audio.tts.engine=openai`,
+  `audio.tts.openai.api_base_url=http://tts:8000/v1`,
+  `audio.tts.model=audio.tts.voice=ru_RU-dmitri-medium`, `audio.tts.split_on=punctuation`;
+  генерация изображений (раздел 16): `image_generation.enable=true`,
+  `images.connections` — подключение `comfyui` (`http://host.docker.internal:9931/upstream/comfyui`,
+  модель `flux1-schnell-Q8_0.gguf`, workflow в `config.workflow`). Env `WHISPER_LANGUAGE=ru`
+  у open-webui с этапом 35 не действует (сохранён для отката на локальный whisper).
 - Сертификат Caddy: `/etc/caddy/dell-desktop.pem` + `/etc/caddy/dell-desktop.key`
   (самоподписанный, действует до 29.12.2027).
 
@@ -157,6 +178,12 @@ flowchart TD
   `swift-qwen4-35b-a3b-q8-k-xl`, `qwen3-coder-next`, `qwen3-vl-8b`
   (актуальный список — `GET /v1/models`). Имена сохранены как model id прежних
   пресетов `config.ini` — потребители не переименовывались.
+- Кроме чат-моделей, в swap заведены две `unlisted` docker-run записи (не
+  показываются в `/v1/models`): `comfyui` — генерация изображений (раздел 16),
+  `whisper` — транскрибация (раздел 15). Та же VRAM-стена: swap выгружает LLM
+  перед стартом GPU-контейнера и возвращает её после простоя `globalTTL` (300 с);
+  `cmd`/`cmdStop` — `docker run`/`docker stop` контейнеров `web-ai-chat-comfyui`
+  и `web-ai-chat-whisper`, `unloadTimeout: 30`, `cpuset-cpus 0-7,16-23` (узел 0).
 - Глобально: `ttl = 300` с (выше `KEEP_WARM=240` у cc-proxy — прогрев классификатора
   приходит раньше истечения ttl, модель не выгружается между прогревами),
   `hooks.preload` отключён (2026-12-26): модели не прогреваются на старте swap, а стартуют
@@ -275,11 +302,12 @@ flowchart TD
 
 Полная картина по аудио (транскрибация + синтез речи, замеры, конфиг) — в разделе 15.
 
-- Движок — локальный faster-whisper (пустой `audio.stt.engine` означает whisper);
-  модель `small` заранее скачана в `data/openwebui/cache/whisper/models` (при
-  `OFFLINE_MODE=true` без этого будет ошибка). Конфигурация (этап 12):
-  `audio.stt.supported_content_types = ["audio/*", "video/*"]`,
-  `audio.stt.whisper_model = "small"`.
+- Движок — внешний GPU-контейнер `whisper` под управлением llama-swap (этап 35):
+  `audio.stt.engine=openai`, `audio.stt.openai.api_base_url=http://host.docker.internal:9931/upstream/whisper/v1`,
+  `audio.stt.model=large-v3-turbo` (faster-whisper 1.2.1 fp16, RTF ~0,07); русский
+  форсируется сервером (`WHISPER_LANGUAGE=ru` — дефолт образа). Локальный whisper
+  внутри OWUI (модель `small`) с этапа 35 не используется.
+  `audio.stt.supported_content_types = ["audio/*", "video/*"]` — без изменений.
 - Транскрибация идёт в фоне при загрузке файла; результат ложится в `document_chunk`
   (коллекция `file-<file_id>`) и внедряется в контекст через RAG.
 - Приоритет пути («один путь на тип»): для mp4 при `video_input=true` модель видит
@@ -321,8 +349,8 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
   слушает `5001` только внутри сети `ai`, наружу не публикуется. Healthcheck —
   `http://127.0.0.1:5001/health` (первый старт до ~90 с).
 - Включение (этап 17, значения в БД): `rag.content_extraction_engine=docling`;
-  `rag.file.allowed_extensions` — 53 расширения; `rag.file.max_size` — 25 МБ
-  (2026-12-23, по запросу пользователя — было 10 МБ; изменено через API
+  `rag.file.allowed_extensions` — 53 расширения; `rag.file.max_size` — 500 МБ
+  (10 → 25 МБ 2026-12-23 → 500 МБ 2026-12-29; изменено через API
   `POST /api/v1/retrieval/config/update`).
 - Путь: OWUI (DoclingLoader) → `http://docling:5001/v1/convert/file/async` →
   markdown → индексация в RAG как обычно. Текст (.txt/.log/.csv/.yaml и т.п.)
@@ -353,22 +381,23 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
 
 ## 15. Аудио: транскрибация и синтез речи
 
-- **Транскрибация (STT)** — faster-whisper `small` внутри контейнера open-webui
-  (пустой `audio.stt.engine` = whisper); модель заранее скачана в
-  `data/openwebui/cache/whisper/models` (при `OFFLINE_MODE=true` без неё ошибки
-  не будет). Русский язык форсируется env `WHISPER_LANGUAGE=ru` у open-webui
-  (этап 26): при автоопределении реальное пользовательское аудио иногда
-  получало чужой язык (запрос `fa2d4a2e`, 2026-12-22: запись 34 с → `my` с
-  вероятностью 0,90, транскрипт — бурманский шрифт; зонд с `language=en`
-  выявил деградированное английское аудио). Ключ конфига для языка отсутствует
-  — env читается при импорте (config.py:1616), изменение применяется
-  пересозданием контейнера. `WHISPER_VAD_FILTER` не включался — недочётов,
-  которые он лечил бы, не замечено. Замеры на закреплённом cpuset: 60 с →
-  ~17 с, 180 с → ~59 с, 604 с → ~197 с (~0,3× реального времени); память
-  cgroup с загруженной моделью ~3,3 ГБ. Кнопка микрофона в браузере бьёт в
+- **Транскрибация (STT)** — GPU-контейнер `web-ai-chat-whisper` (faster-whisper
+  1.2.1, large-v3-turbo fp16) под управлением llama-swap (этап 35, 2026-12-29);
+  движок OWUI — `openai` (`audio.stt.engine=openai`,
+  `api_base_url=http://host.docker.internal:9931/upstream/whisper/v1`,
+  `model=large-v3-turbo`, ключ-заглушка). Модель предзагружена в
+  `data/whisper/models` (в рантайме ничего не скачивается); русский форсируется
+  сервером (`WHISPER_LANGUAGE=ru` — дефолт образа). Прежний локальный whisper
+  `small` внутри open-webui (CPU, RTF ~0,33; находка о форсировании языка —
+  этап 26, запрос `fa2d4a2e`: 34 с аудио → `my` с вероятностью 0,90) с этапа 35
+  не используется; env `WHISPER_LANGUAGE` у open-webui сохранён для отката.
+  Кнопка микрофона в браузере по-прежнему бьёт в
   `POST /api/v1/audio/transcriptions` (webm/opus, гейт
   `audio.stt.allowed_extensions`); файлы транскрибируются в фоне при загрузке
-  → `document_chunk` → RAG (путь и приоритеты — раздел 12).
+  → `document_chunk` → RAG (путь и приоритеты — раздел 12). Замеры: 98,4 с
+  аудио → 7,1 с (RTF ~0,07); холодный старт ~10–20 с. VRAM-стена та же, что у
+  ComfyUI: swap выгружает чат-LLM на время транскрибации и возвращает её после
+  `globalTTL`.
 - **Синтез (TTS)** — сервис `tts`: локальный образ `web-ai-chat-tts:1.0`
   (сборка `./apps/tts`, закреплён ID образа; база `python:3.12-slim`,
   `piper-tts==1.9.2` закреплён строго — версия этапа 23; снимок зависимостей
@@ -399,7 +428,7 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
   пересоздавать `mkdir -p` (иначе озвучивание падает с ошибкой ffmpeg).
   Кэш-хит — ~0,03 с против ~0,4 с первого запроса.
 - **Производительность и лимиты**: cpuset `8-15,24-31` (общий со стеком —
-  конкурирует с whisper и эмбеддингами RAG; ограничение этапа 27: конкурентность
+  конкурирует с эмбеддингами RAG; ограничение этапа 27: конкурентность
   — одна генерация за раз: один воркер uvicorn + `threading.Lock`, плановый
   диапазон 1–2 воркера соблюдён). Скорость: ~0,33 с на 5,49 с аудио (~16×
   реального времени, этап 24); загрузка модели на старте ~0,5 с, контейнер
@@ -415,3 +444,38 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
   (PLAN.md, раздел 7).
 - **Лицензии**: Piper — GPL; голос `ru_RU-dmitri-medium` — CC-BY
   (каталог `rhasspy/piper-voices`).
+
+## 16. Генерация изображений (ComfyUI)
+
+- Контейнер `web-ai-chat-comfyui:1.0` (локальная сборка `./apps/comfyui`:
+  ComfyUI v0.50.0 + нода city96/ComfyUI-GGUF, не-root uid 1000) управляется
+  llama-swap как `unlisted` docker-run модель `comfyui` (раздел 7): ленивый
+  старт по запросу, выгрузка LLM ради VRAM, откат по `globalTTL` (300 с) после
+  закрытия WS. В docker-compose сервис не входит (убран 2026-12-29); образ
+  пересобирается вручную `docker build -t web-ai-chat-comfyui:1.0 apps/comfyui`.
+- Модель — Flux.1-schnell Q8 GGUF (~18,2 ГБ в `data/comfyui/models/`: unet
+  `flux1-schnell-Q8_0.gguf` ~12,7 ГБ, t5xxl fp8 ~4,9 ГБ, clip_l ~0,25 ГБ,
+  `ae.safetensors` ~0,34 ГБ). Q8 выбран потому, что fp16-чекпоинт (23,8 ГБ)
+  не помещается в 24 ГБ VRAM вместе с остальными компонентами конвейера.
+- Workflow — `apps/comfyui/workflows/flux-schnell-txt2img.json` (UnetLoaderGGUF
+  → DualCLIPLoader (flux) → VAELoader → KSampler: 4 шага, cfg 1.0, euler/simple,
+  1024×1024); копия тела хранится в БД — `images.connections[].config.workflow`
+  (клиент OWUI шлёт именно её). Генерация 1024×1024 ≈ 15 с, пик VRAM ~20 ГиБ.
+- Подключение OWUI (этап 31): `image_generation.enable=true`,
+  `images.connections` — тип `comfyui`, url
+  `http://host.docker.internal:9931/upstream/comfyui` (через llm-relay;
+  `apps/relay/nginx.conf` пробрасывает WS-upgrade), модель по умолчанию
+  `flux1-schnell-Q8_0.gguf`. Префикс `/api` в url добавлять НЕЛЬЗЯ — сломаются
+  WS `/ws?clientId=...` и загрузка изображений; предупреждения deprecation
+  (маршруты без `/api`) безвредны (RUNBOOK §9).
+- Инструмент чата — встроенный `generate_image` (OWUI 0.14.3): предлагается
+  модели при `image_generation.enable=true`, capability модели и features
+  запроса `image_generation`; вызывает тот же конвейер, что и
+  `POST /api/v1/images/generations`.
+- VRAM-координация и процедура — RUNBOOK §9; замеры и инциденты (OOM-kill
+  ComfyUI при `--cache-ram 65536` у LLM) — RUNBOOK §9 и PLAN.md, этапы 31–32.
+- Порты: контейнер слушает 8188 внутри; доступ — только через swap и релей.
+  НАХОДКА (2026-12-29, этап 33): `cmd` в конфиге swap использует `-p ${PORT}:8188`
+  без адреса — docker биндит 0.0.0.0, т.е. во время жизни контейнера (генерация
+  + TTL) порт доступен из LAN, хотя у ComfyUI нет аутентификации. Исправление —
+  `-p 127.0.0.1:${PORT}:8188` (и аналогично у `whisper`).
