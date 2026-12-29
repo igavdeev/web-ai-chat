@@ -1,0 +1,58 @@
+# Образец Caddyfile проекта web-ai-chat для хоста (/etc/caddy/Caddyfile).
+#
+# Восстановление после переустановки ОС 2026-12-29: текущий /etc/caddy/Caddyfile
+# содержит минимальную конфигурацию (:443 -> 127.0.0.1:9931, сертификат
+# dell-desktop) и не обслуживает проект. Заменить его этим файлом (от root):
+#
+#   sudo cp config/caddy/Caddyfile.example /etc/caddy/Caddyfile
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy        # или restart
+#
+# Сертификат: существующий самоподписанный /etc/caddy/dell-desktop.pem +
+# dell-desktop.key (CN/SAN = 192.168.10.10, действует до 29.12.2027, соответствие
+# ключа сертификату проверено). Перевыпуск не нужен.
+#
+# Браузер покажет предупреждение, пока корень не добавлен в доверенные.
+# Каталог /var/log/caddy должен существовать и быть доступен пользователю caddy.
+
+https://192.168.10.10 {
+	tls /etc/caddy/dell-desktop.pem /etc/caddy/dell-desktop.key
+
+	# Заголовки безопасности (состав — по docs/ARCHITECTURE.md; исходный файл
+	# утерян, значения приведены к рабочим видам).
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	# Лог запросов чата.
+	log {
+		output file /var/log/caddy/chat.log
+	}
+
+	# Единственный лимит размера загружаемых файлов (OWUI: rag.file.max_size=10 МБ,
+	# но вложения чата приходят через Caddy — потолок 2 ГБ, см. PLAN.md этап 15).
+	request_body max_size 2GB
+
+	# Скачивание сгенерированных файлов (docgen): подписанные ссылки
+	# /gen/<файл>?exp&token; проверка токенов — на стороне docgen.
+	# Блок обязан стоять до основного reverse_proxy (PLAN.md этап 18).
+	handle /gen/* {
+		reverse_proxy 127.0.0.1:8090
+	}
+
+	# Маршрут /ui/* — добавлен пользователем в рабочем Caddyfile 2026-12-29
+	# после восстановления; проксирует на llama-swap (127.0.0.1:9931).
+	handle /ui/* {
+		reverse_proxy 127.0.0.1:9931
+	}
+
+	# Основной маршрут — Open WebUI (единственная опубликованная точка стека).
+	handle {
+		reverse_proxy 127.0.0.1:3000 {
+			# SSE-стриминг без буферизации; read-таймаутов у reverse_proxy нет.
+			flush_interval -1
+		}
+	}
+}

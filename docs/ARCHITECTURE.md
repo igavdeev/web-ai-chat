@@ -2,7 +2,7 @@
 
 Дата фиксации: 2026-12-22 (по результатам этапов 1–28 из PLAN.md).
 Обновлено 2026-12-24: переход на llama-swap (docs/PLAN-llama-swap.md).
-Рабочий каталог проекта: `~/Projects/web-ai-chat`.
+Рабочий каталог проекта: `~/projects/web-ai-chat`.
 
 ## 1. Назначение
 
@@ -20,6 +20,7 @@
 flowchart TD
     browser["Браузер"] -->|"https://192.168.10.10:443 — самоподписанный сертификат, CN/SAN = IP"| caddy["Caddy (хост, systemd; /etc/caddy/Caddyfile)"]
     caddy -->|"handle /gen/* → reverse_proxy 127.0.0.1:8090 (скачивание файлов)"| docgen
+    caddy -->|"handle /ui/* → reverse_proxy 127.0.0.1:9931 (добавлен 2026-12-29)"| swap
     caddy -->|"иначе reverse_proxy 127.0.0.1:3000, flush_interval -1 (SSE), request_body 2GB, лог /var/log/caddy/chat.log"| owui["open-webui (контейнер; 127.0.0.1:3000 → 8080; единственная опубликованная точка)"]
     subgraph ai["Сеть ai (bridge)"]
         pg["postgres (pgvector/pgvector:1.0.0-pg19) — история чатов, настройки, RAG-векторы"]
@@ -37,10 +38,11 @@ flowchart TD
     owui -->|"http://tts:8000"| tts
     owui -->|"OpenAI API http://host.docker.internal:9931/v1"| relay["llm-relay (nginx, host-сеть) — слушает 172.17.0.1:9931 (адрес docker0), подменяет Host"]
     relay -->|"127.0.0.1:9931"| swap["llama-swap на хосте (127.0.0.1:9931, NUMA-узел 0, RTX 3090) — одна модель в VRAM одновременно, горячая подмена по запросу"]
-    swap --> gguf["GGUF-модели (config/llama-swap/config.yaml, 10 моделей)"]
+    swap --> gguf["GGUF-модели (~/projects/llama.cpp-launcher/config/llama-swap.yaml, 10 моделей)"]
 ```
 
-Стек-проект не имеет преемственности с `~/Projects/web-ai-chat.old` (написан с нуля).
+Стек-проект не имеет преемственности с прежним проектом (написан с нуля; каталог
+прежнего проекта `web-ai-chat.old` удалён после переустановки ОС 2026-12).
 
 ## 3. Компоненты
 
@@ -133,16 +135,16 @@ flowchart TD
   `audio.stt.whisper_model=small` + env `WHISPER_LANGUAGE=ru` у open-webui,
   `audio.tts.engine=openai`, `audio.tts.openai.api_base_url=http://tts:8000/v1`,
   `audio.tts.model=audio.tts.voice=ru_RU-dmitri-medium`, `audio.tts.split_on=punctuation`.
-- Сертификат Caddy: `/etc/caddy/llama-cert.pem` + `/etc/caddy/llama-key.pem`
-  (самоподписанный, действует до 19.11.2027).
+- Сертификат Caddy: `/etc/caddy/dell-desktop.pem` + `/etc/caddy/dell-desktop.key`
+  (самоподписанный, действует до 29.12.2027).
 
 ## 7. Модели и llama-swap
 
-- llama-swap v286 (`web-ai-chat/bin/llama-swap`, в git не входит) слушает
-  `127.0.0.1:9931`; конфиг — `config/llama-swap/config.yaml` (под версионным
-  контролем). Модель запускается как дочерний `llama-server` на выделенном
+- llama-swap v286 (`~/projects/llama.cpp-launcher/bin/llama-swap`, в git не входит) слушает
+  `127.0.0.1:9931`; конфиг — `~/projects/llama.cpp-launcher/config/llama-swap.yaml`
+  (вне проекта). Модель запускается как дочерний `llama-server` на выделенном
   порту (макросы `${PORT}`/`${MODEL_ID}`); swap сам подменяет модель по запросу.
-  Запуск — systemd-юнит `systemd/llama-swap.service` (включён, автозапуск при
+  Запуск — системный юнит `/etc/systemd/system/llama-swap.service` (включён, автозапуск при
   загрузке); логи — `journalctl -u llama-swap` (ручной запуск через nohup на
   время миграции не используется).
 - Одна модель в VRAM одновременно (`matrix` не задан — по умолчанию так);
@@ -169,8 +171,8 @@ flowchart TD
   живым тестом для `qwen4-35b-a3b-ud-iq4-xs` (этапы 6–7 PLAN.md).
 - Риск: абсолютный путь к `llama-server` в `cmd` всех 10 моделей зашит в конфиг swap и
   не связан с `build-variants.conf` роутера — после смены варианта сборки
-  (`update-llama.cpp.sh --use`) проверить `/home/igavdeev/Projects/llama.cpp/build/bin/llama-server --version`
-  и при расхождении поправить `cmd` в `config/llama-swap/config.yaml` (подробнее — RUNBOOK §7).
+  (`update-llama.cpp.sh --use`) проверить `/home/igavdeev/projects/llama.cpp/build/bin/llama-server --version`
+  и при расхождении поправить `cmd` в `~/projects/llama.cpp-launcher/config/llama-swap.yaml` (подробнее — RUNBOOK §7).
 
 ## 8. Чаты и история
 

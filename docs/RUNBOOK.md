@@ -1,16 +1,17 @@
 # RUNBOOK: Open WebUI + локальная модель
 
-Рабочий каталог: `~/Projects/web-ai-chat`. Фактическая сборка описана в `docs/ARCHITECTURE.md`,
+Рабочий каталог: `~/projects/web-ai-chat`. Фактическая сборка описана в `docs/ARCHITECTURE.md`,
 история решений и этапов — в `docs/PLAN.md`.
 
 ## 1. Запуск и остановка
 
 Запуск ручной (`restart: no` у всех сервисов — после перезагрузки хоста стек сам не поднимется).
-Исключение — llama-swap: systemd-юнит `llama-swap.service` включён в автозапуск
-(`systemctl start|stop|restart|status llama-swap`, логи — `journalctl -u llama-swap`).
+Исключение — llama-swap: системный юнит `/etc/systemd/system/llama-swap.service`
+включён в автозапуск (`systemctl start|stop|restart|status llama-swap`,
+логи — `journalctl -u llama-swap`).
 
 ```bash
-cd ~/Projects/web-ai-chat
+cd ~/projects/web-ai-chat
 docker compose up -d              # запуск; open-webui ждёт healthy у postgres/valkey/searxng/docling/tts (~20–60 с, docling — до ~90 с)
 docker compose ps                 # healthcheck-статусы всех 8 сервисов
 docker compose logs -f open-webui # логи веб-части
@@ -21,15 +22,17 @@ docker compose down               # остановка (данные в ./data �
 
 Зависимость от llama-swap (с 2026-12-24, `docs/PLAN-llama-swap.md`): чат отвечает только
 пока активен `llama-swap.service` и слушает `127.0.0.1:9931`. Модели не прогреваются
-заранее (хук preload отключён в `config/llama-swap/config.yaml`) — стартуют по первому
-запросу, он будет медленным (холодный старт модели). Стек от его отсутствия не падает,
-но запросы к модели вернут ошибку. cc-proxy и GPU-монитор (нужны для Claude Code) в стек не входят —
-их поднимает на хосте `llama-router.sh proxy start` (`~/Projects/llama.cpp-launcher`).
+заранее (хук preload отключён в `~/projects/llama.cpp-launcher/config/llama-swap.yaml`) —
+стартуют по первому запросу, он будет медленным (холодный старт модели). Стек от его
+отсутствия не падает, но запросы к модели вернут ошибку. cc-proxy и GPU-монитор (нужны
+для Claude Code) в стек не входят — их поднимает на хосте `llama-router.sh proxy start`
+(`~/projects/llama.cpp-launcher`).
 `llm-relay` (nginx в host-сети) поднимается вместе со стеком — он входит в compose.
 
-Конфигурация моделей — `config/llama-swap/config.yaml` (под git; бинарник `bin/llama-swap`
-под git не попадает). После правки конфига: проверить `bin/llama-swap -config
-config/llama-swap/config.yaml -validate`, затем применить `sudo systemctl restart llama-swap`
+Конфигурация моделей — `~/projects/llama.cpp-launcher/config/llama-swap.yaml` (вне проекта;
+бинарник — `~/projects/llama.cpp-launcher/bin/llama-swap`). После правки конфига: проверить
+`bin/llama-swap -config config/llama-swap.yaml -validate` из каталога
+`~/projects/llama.cpp-launcher`, затем применить `sudo systemctl restart llama-swap`
 и убедиться в `journalctl -u llama-swap`.
 
 ВНИМАНИЕ: llama-роутер (`llama-router.sh start`) и llama-swap используют одну видеокарту
@@ -40,7 +43,8 @@ config/llama-swap/config.yaml -validate`, затем применить `sudo sy
 ## 2. Доступ
 
 - Браузер: `https://192.168.10.10` (Caddy на хосте → `127.0.0.1:3000` → контейнер).
-  Сертификат самоподписанный (`/etc/caddy/llama-cert.pem`, действует до 19.11.2027) —
+  Сертификат самоподписанный (`/etc/caddy/dell-desktop.pem` + `dell-desktop.key`,
+  действует до 29.12.2027) —
   браузер покажет предупреждение, пока корень не добавлен в доверенные.
 - Прямой локальный адрес: `http://127.0.0.1:3000` (только с хоста, привязка к loopback).
 - Админ-API для скриптов: заголовок `Authorization: Bearer $OWUI_API_KEY` (значение в `.env`).
@@ -51,12 +55,22 @@ config/llama-swap/config.yaml -validate`, затем применить `sudo sy
 - Сборка и обновление образа:
 
 ```bash
-cd ~/Projects/web-ai-chat
+cd ~/projects/web-ai-chat
 docker compose build docgen && docker compose up -d docgen
 ```
 
   Образ `web-ai-chat-docgen:1.0` собирается из `./apps/docgen`; зависимости
   закреплены в `requirements.lock.txt`, интернет на этапе выполнения не нужен.
+  Текущий закреплённый ID образа: `sha256:c46791855abe7578fccf1f127452dfdb08a42a9e046df4a958a2a2ec9cf1f3e9`
+  (пересборка 2026-12-29, этап 34).
+
+- Правка существующих документов (этап 34, 2026-12-29): инструменты `edit_docx`,
+  `edit_xlsx`, `edit_pptx`, `edit_pdf`, `edit_txt`. Вход — существующий файл
+  параметром (base64, лимит 10 МБ) либо путь в `/gen` (bind `data/gen` на хосте);
+  результат сохраняется рядом как `<имя>-edited.<расширение>` и отдаётся по
+  подписанной ссылке. Ограничения `edit_pdf` (pypdf): содержательная правка
+  текста недоступна — доступны метаданные, поворот/извлечение страниц и
+  текстовый overlay; слияние PDF не реализовано.
 
 - Ссылки на скачивание живут 24 ч (`exp` в URL). После смены `DOCGEN_SIGNING_KEY`
   в `.env` старые ссылки становятся недействительны (403); файл нужно
@@ -76,7 +90,7 @@ docker compose build docgen && docker compose up -d docgen
 - Сборка и обновление образа:
 
 ```bash
-cd ~/Projects/web-ai-chat
+cd ~/projects/web-ai-chat
 docker compose build tts && docker compose up -d tts
 ```
 
@@ -122,7 +136,7 @@ docker compose exec -T open-webui sh -c 'rm -rf /app/backend/data/cache/audio/sp
 
 ## 5. Бэкап
 
-Что сохранять (всё лежит в каталоге проекта):
+Что сохранять:
 
 | Что | Зачем |
 |---|---|
@@ -130,7 +144,11 @@ docker compose exec -T open-webui sh -c 'rm -rf /app/backend/data/cache/audio/sp
 | `data/openwebui/` (~889 МБ, в основном кэш эмбеддинг-модели `all-MiniLM-L6-v2`) | загруженные файлы + офлайн-модель; при `OFFLINE_MODE=true` без неё RAG не заработает |
 | `.env` (chmod 600) | секреты и значения окружения |
 | `config/searxng/` | настройки поиска |
-| `docker-compose.yml`, `apps/` (relay + docgen + tts), `config/llama-swap/`, `systemd/`, `docs/` | описание сборки (включая конфиг и юнит llama-swap) |
+| `docker-compose.yml`, `apps/` (relay + docgen + tts), `docs/` | описание сборки |
+
+Конфигурация и юнит llama-swap в каталоге проекта не лежат (конфиг —
+`~/projects/llama.cpp-launcher/config/llama-swap.yaml`, юнит —
+`/etc/systemd/system/llama-swap.service`); в снимок ниже они включаются отдельной строкой.
 
 Каталоги `data/gen/` (сгенерированные документы) и `data/tts/` (модель голоса,
 ~61 МБ) в копию не включаются: `data/gen` — временные файлы (живут 24 ч,
@@ -140,17 +158,17 @@ docker compose exec -T open-webui sh -c 'rm -rf /app/backend/data/cache/audio/sp
 Разовый снимок:
 
 ```bash
-cd ~/Projects/web-ai-chat
+cd ~/projects/web-ai-chat
 mkdir -p backups/$(date +%F)
 docker compose exec -T postgres pg_dump -U webui -d openwebui \
   | gzip > backups/$(date +%F)/openwebui.sql.gz
 tar -czf backups/$(date +%F)/openwebui-data.tar.gz -C data openwebui
 cp .env config/searxng/settings.yml backups/$(date +%F)/
-cp config/llama-swap/config.yaml systemd/llama-swap.service backups/$(date +%F)/
+cp ~/projects/llama.cpp-launcher/config/llama-swap.yaml /etc/systemd/system/llama-swap.service backups/$(date +%F)/
 ```
 
-Бинарник `bin/llama-swap` в копию не входит (`bin/` под git и вне каталогов бэкапа) —
-на новом хосте брать из архива релиза (см. `docs/PLAN-llama-swap.md`, этап 1).
+Бинарник `~/projects/llama.cpp-launcher/bin/llama-swap` в копию не входит (вне каталога
+проекта) — на новом хосте брать из архива релиза (см. `docs/PLAN-llama-swap.md`, этап 1).
 
 Если `tar` падает с «Отказано в доступе» на файлах внутри `data/openwebui/cache/` —
 часть кэша HF-моделей скачал контейнер от root (права 600, хосту не читается).
@@ -182,8 +200,9 @@ gunzip -c backups/<дата>/openwebui.sql.gz \
 3. Вернуть каталоги: `data/openwebui` (распаковать `openwebui-data.tar.gz` в `data/`),
    `.env`, `config/searxng/`.
 4. `docker compose up -d` — стек поднимется на восстановленных данных.
-5. llama-swap: положить бинарник `bin/llama-swap` (из архива релиза, в бэкапе его нет),
-   восстановить `config/llama-swap/config.yaml` и `systemd/llama-swap.service`, затем
+5. llama-swap: положить бинарник `~/projects/llama.cpp-launcher/bin/llama-swap` (из архива
+   релиза, в бэкапе его нет), восстановить конфиг `~/projects/llama.cpp-launcher/config/llama-swap.yaml`
+   и юнит `/etc/systemd/system/llama-swap.service` (из снимка, раздел 5), затем
    `sudo systemctl enable --now llama-swap` (перед этим убедиться, что llama-роутер
    остановлен — общий порт 9931). Проверка: `curl -s http://127.0.0.1:9931/health` → `OK`.
 6. Строки-переопределения моделей OWUI (нужны, если БД создана заново или дамп их не
@@ -214,7 +233,7 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | Транскрипт не на русском / язык определён неверно | В окружении open-webui должен быть `WHISPER_LANGUAGE=ru` (читается при импорте — правка env требует `docker compose up -d --force-recreate open-webui`); проверить: `docker compose exec open-webui printenv WHISPER_LANGUAGE` |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | Нужно сбросить пароль администратора | Через БД: `UPDATE "user" SET role='admin' WHERE email='…'` либо пересоздать первого пользователя при `ENABLE_SIGNUP=true` (временно, потом вернуть `false`) |
-| Модель не стартует после смены варианта сборки llama.cpp | Пути к `llama-server` в `cmd` конфига swap абсолютные и не следуют за `build-variants.conf`: после `update-llama.cpp.sh --use` проверить `/home/igavdeev/Projects/llama.cpp/build/bin/llama-server --version`; при расхождении — поправить `cmd` в `config/llama-swap/config.yaml`, прогнать `-validate` и `sudo systemctl restart llama-swap` |
+| Модель не стартует после смены варианта сборки llama.cpp | Пути к `llama-server` в `cmd` конфига swap абсолютные и не следуют за `build-variants.conf`: после `update-llama.cpp.sh --use` проверить `/home/igavdeev/projects/llama.cpp/build/bin/llama-server --version`; при расхождении — поправить `cmd` в `~/projects/llama.cpp-launcher/config/llama-swap.yaml`, прогнать `-validate` и `sudo systemctl restart llama-swap` |
 
 ## 8. Полезные команды
 
@@ -231,7 +250,7 @@ systemctl status llama-swap                                      # состоя�
 curl -s http://127.0.0.1:9931/health                             # живость llama-swap
 curl -s http://127.0.0.1:9931/running                            # какая модель в VRAM, состояние, ttl
 curl -s -X POST http://127.0.0.1:9931/api/models/unload/<model_id>  # выгрузить модель, не ждать TTL
-bin/llama-swap -config config/llama-swap/config.yaml -validate       # проверка конфига перед рестартом swap
+cd ~/projects/llama.cpp-launcher && bin/llama-swap -config config/llama-swap.yaml -validate  # проверка конфига перед рестартом swap
 curl -s http://127.0.0.1:9931/v1/models | head -c 200                # smoke после рестарта swap: список моделей (загрузка модели — первый запрос чата, preload отключён)
-~/Projects/llama.cpp-launcher/llama-router.sh proxy status        # cc-proxy + GPU-монитор (для Claude Code)
+~/projects/llama.cpp-launcher/llama-router.sh proxy status        # cc-proxy + GPU-монитор (для Claude Code)
 ```
