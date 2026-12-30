@@ -8,9 +8,15 @@ OWUI 0.14.3 подтягивает списки моделей и голосов
 get_available_voices), поэтому для них продублированы алиасы /v1/audio/*.
 Голосовая модель монтируется из data/tts/ только для чтения (TTS_MODEL_DIR);
 в рантайме ничего не скачивается.
+
+Каркас lifespan/health — общий servicekit (C2 плана улучшений): отсутствующая
+модель больше не роняет старт (RuntimeError), а деградирует сервис — /health
+и /v1/audio/speech отвечают 503 с причиной, контейнер остаётся жив и
+диагностируем.
 """
 
 import io
+import logging
 import os
 import threading
 import wave
@@ -20,6 +26,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from piper_tts import PiperVoice
 from pydantic import BaseModel
+from servicekit import ServiceState, health_response, load_on_startup
 
 MODEL_DIR = os.getenv("TTS_MODEL_DIR", "/models")
 MAX_INPUT_CHARS = int(os.getenv("TTS_MAX_INPUT_CHARS", "20000"))
@@ -30,23 +37,32 @@ VOICE_ID = "ru_RU-dmitri-medium"
 VOICE_NAME = "Dmitri (ru_RU)"
 MODEL_ID = VOICE_ID
 
-_voice: PiperVoice | None = None
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("tts")
+
+# Типизированное состояние и каркас загрузки (D3/C2: servicekit в apps/common).
+_state = ServiceState()
 # Синтез сериализуется: одна генерация за раз (лимиты конкурентности —
 # этап 27; для одного пользователя последовательной обработки достаточно).
 _synth_lock = threading.Lock()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    global _voice
+def _load_voice() -> PiperVoice:
     path = os.path.join(MODEL_DIR, f"{VOICE_ID}.onnx")
     if not os.path.exists(path):
         raise RuntimeError(
             f"Модель голоса не найдена: {path} "
             "(ожидаемо монтирование data/tts/:/models:ro; контрольная сумма — в PLAN.md, этап 24)"
         )
-    _voice = PiperVoice.load(path)
-    yield
+    return PiperVoice.load(path)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Ошибка загрузки не роняет процесс: /health и синтез ответят 503
+    # с причиной, контейнер останется жив для диагностики (деградация, C2).
+    async with load_on_startup(_state, _load_voice, "модель голоса", log):
+        yield
 
 
 app = FastAPI(title="tts", version="1.0", lifespan=lifespan)
@@ -61,8 +77,8 @@ def _voices() -> list[dict]:
 
 
 @app.get("/health")
-def health() -> dict:
-    return {"status": "ok", "model": MODEL_ID, "voice": VOICE_ID}
+def health():
+    return health_response(_state, model=MODEL_ID, voice=VOICE_ID)
 
 
 @app.get("/v1/models")
@@ -113,13 +129,13 @@ def audio_speech(req: SpeechRequest) -> Response:
     if len(text) > MAX_INPUT_CHARS:
         raise HTTPException(400, f"input too long: {len(text)} > {MAX_INPUT_CHARS}")
 
-    if _voice is None:
-        # Защита на уровне типов: lifespan гарантирует загрузку до приёма
-        # запросов, но Optional это статически не доказывает (и на случай
-        # прямого вызова функции в обход жизненного цикла — 503, не 500).
-        raise HTTPException(503, "voice model is not loaded")
+    if _state.model is None:
+        # Деградация (C2): при ошибке загрузки lifespan не роняет процесс,
+        # модель остаётся None — 503 с причиной вместо 500 (и на случай
+        # прямого вызова функции в обход жизненного цикла).
+        raise HTTPException(503, _state.error or "voice model is not loaded")
 
     buf = io.BytesIO()
     with _synth_lock, wave.open(buf, "wb") as wf:
-        _voice.synthesize_wav(text, wf)
+        _state.model.synthesize_wav(text, wf)
     return Response(content=buf.getvalue(), media_type="audio/wav")

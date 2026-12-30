@@ -154,7 +154,15 @@ docgen, tts, whisper решают одну задачу (загрузить мо
 отвечает 503, docgen валидирует ключ на уровне модуля. Стили кавычек, обработка
 ошибок, health-эндпоинты — везде свои.
 
-- [ ] C2. Единый мини-каркас «lifespan + ready-флаг + health» для трёх сервисов (P2, вместе с D1).
+- [x] C2. Единый мини-каркас «lifespan + ready-флаг + health» для трёх сервисов (P2, вместе с D1).
+  Сделано 30.12.2026: `apps/common/servicekit.py` (ServiceState, health_response,
+  load_on_startup, background); tts деградирует в 503 при отсутствующей модели
+  вместо RuntimeError; docgen проверяет ключ в lifespan через
+  `security.validate_signing_key()` (отказ запуска); whisper переведён на типизированный
+  ServiceState вместо dict (D3). Проверки: 25 тестов зелёные, ruff чистый, образы
+  пересобраны; smoke: docgen (health 200 + MCP tools/list = 11 инструментов),
+  tts (health 200 + speech → wav с реальной моделью), whisper — 503-деградация
+  без GPU (живой GPU-smoke пропущен: VRAM занята активной сессией).
 
 ### C3. Движущийся тег SearXNG
 `docker-compose.yml` — `SEARXNG_VERSION:-latest` против собственной политики
@@ -199,7 +207,11 @@ docgen, tts, whisper решают одну задачу (загрузить мо
 ### D3. `_state: dict` в whisper
 Строковые ключи без гарантии опечатки; типизированное хранилище / `app.state` надёжнее.
 
-- [ ] D1–D3. Рефакторинг docgen на модули + единый каркас сервисов (P2; делать только поверх зелёных тестов из E1).
+- [x] D1–D3. Рефакторинг docgen на модули + единый каркас сервисов (P2; делать только поверх зелёных тестов из E1).
+  Сделано 30.12.2026: D1+D2 — коммит 3d3918a (пакет `docgen/`: config/models/security/
+  storage/mcp/server + generators/, editors/); D3+C2 — каркас `apps/common/servicekit.py`
+  и корневой контекст сборки образов docgen/tts/whisper (dockerfile `apps/<svc>/Dockerfile`,
+  корневой `.dockerignore`); обновлены RUNBOOK, ARCHITECTURE, .env.example.
 
 ---
 

@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from faster_whisper import BatchedInferencePipeline, WhisperModel
+from servicekit import ServiceState, health_response, load_on_startup
 
 MODEL = os.getenv("WHISPER_MODEL", "/models/large-v3-turbo")
 DEVICE = os.getenv("WHISPER_DEVICE", "cuda")
@@ -35,27 +36,25 @@ MAX_UPLOAD_BYTES = int(os.getenv("WHISPER_MAX_UPLOAD_BYTES", str(10 * 1024 * 102
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("whisper")
 
-_state = {"model": None, "ready": False, "error": None}
+# Типизированное состояние (D3 плана улучшений): флаг готовности, текст
+# ошибки загрузки и модель; каркас lifespan/health — общий servicekit (C2).
+_state = ServiceState()
 
 
-def _load() -> None:
+def _load():
     log.info("loading model %s device=%s compute_type=%s", MODEL, DEVICE, COMPUTE_TYPE)
     model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE_TYPE, download_root=MODEL_DIR)
-    _state["model"] = BatchedInferencePipeline(model)
-    _state["ready"] = True
-    log.info("model loaded")
+    return BatchedInferencePipeline(model)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Загрузка при старте: /health отвечает 200 только когда модель готова —
     # llama-swap держит старт до прохождения checkEndpoint, запросы не теряются.
-    try:
-        _load()
-    except Exception as exc:  # широкий except осознанный: логируем, /health ответит 503
-        _state["error"] = str(exc)
-        log.exception("model load failed")
-    yield
+    # Ошибка загрузки не роняет процесс: /health и транскрибация ответят 503
+    # с причиной (деградация, каркас servicekit).
+    async with load_on_startup(_state, _load, "модель whisper", log):
+        yield
 
 
 app = FastAPI(lifespan=lifespan)
@@ -63,9 +62,7 @@ app = FastAPI(lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    if not _state["ready"]:
-        raise HTTPException(status_code=503, detail=_state["error"] or "loading")
-    return {"status": "ok", "model": MODEL, "device": DEVICE}
+    return health_response(_state, model=MODEL, device=DEVICE)
 
 
 @app.post("/v1/audio/transcriptions")
@@ -81,8 +78,8 @@ def transcriptions(
     temperature: float = Form(0.0),
     beam_size: int = Form(None),
 ):
-    if not _state["ready"]:
-        raise HTTPException(status_code=503, detail=_state["error"] or "loading")
+    if not _state.ready:
+        raise HTTPException(status_code=503, detail=_state.error or "loading")
     # response_format проверяется до транскрипции: заведомо неверный формат
     # не должен тратить время GPU (иначе 400 приходит после полной обработки)
     if response_format not in ("text", "json", "verbose_json"):
@@ -109,7 +106,7 @@ def transcriptions(
                         detail=f"file too large: > {MAX_UPLOAD_BYTES} bytes",
                     )
                 tmp.write(chunk)
-        segments, info = _state["model"].transcribe(
+        segments, info = _state.model.transcribe(
             path,
             language=lang,
             batch_size=BATCH_SIZE,

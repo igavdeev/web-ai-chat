@@ -43,9 +43,13 @@ def client():
 @pytest.fixture
 def ready_model():
     model = FakeModel()
-    whisper._state.update(model=model, ready=True, error=None)
+    whisper._state.model = model
+    whisper._state.ready = True
+    whisper._state.error = ""
     yield model
-    whisper._state.update(model=None, ready=False, error=None)
+    whisper._state.model = None
+    whisper._state.ready = False
+    whisper._state.error = ""
 
 
 def post_transcriptions(client, file_bytes, filename="test.wav", **form):

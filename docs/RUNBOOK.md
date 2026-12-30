@@ -59,10 +59,14 @@ cd ~/projects/web-ai-chat
 docker compose build docgen && docker compose up -d docgen
 ```
 
-  Образ `web-ai-chat-docgen:1.0` собирается из `./apps/docgen`; зависимости
-  закреплены в `requirements.lock.txt`, интернет на этапе выполнения не нужен.
-  Текущий закреплённый ID образа: `sha256:c46791855abe7578fccf1f127452dfdb08a42a9e046df4a958a2a2ec9cf1f3e9`
-  (пересборка 2026-12-29, этап 34).
+  Образ `web-ai-chat-docgen:1.0` собирается из корневого контекста репозитория
+  (dockerfile `apps/docgen/Dockerfile`; C2/D3 плана улучшений — общий каркас
+  `apps/common/servicekit.py`, исключения — корневой `.dockerignore`);
+  зависимости закреплены в `apps/docgen/requirements.lock.txt`, интернет на
+  этапе выполнения не нужен.
+  Текущий закреплённый ID образа: `sha256:8bd8993930a3e24a34c5e3cd15b1fcf00507614f52cd0560a4b3a86014a2453b`
+  (пересборка 2026-12-30: пакет `docgen/` (D1) и каркас servicekit (C2/D3);
+  предыдущий ID `sha256:c46791855abe...` — этап 34).
 
 - Правка существующих документов (этап 34, 2026-12-29): инструменты `edit_docx`,
   `edit_xlsx`, `edit_pptx`, `edit_pdf`, `edit_txt`. Вход — существующий файл
@@ -94,11 +98,15 @@ cd ~/projects/web-ai-chat
 docker compose build tts && docker compose up -d tts
 ```
 
-  Образ `web-ai-chat-tts:1.0` собирается из `./apps/tts`; зависимости закреплены
-  в `requirements.lock.txt` (`piper-tts==1.9.2`). Модель голоса `data/tts/`
-  (~61 МБ, `ru_RU-dmitri-medium`) скачана заранее и монтируется только для
-  чтения; при потере — заново с HuggingFace (каталог `rhasspy/piper-voices`),
-  контрольные суммы зафиксированы в `docs/PLAN.md` (этап 24).
+  Образ `web-ai-chat-tts:1.0` собирается из корневого контекста репозитория
+  (dockerfile `apps/tts/Dockerfile`; C2/D3 — общий каркас `apps/common/servicekit.py`).
+  Зависимости закреплены в `apps/tts/requirements.lock.txt` (`piper-tts==1.9.2`).
+  Модель голоса `data/tts/` (~61 МБ, `ru_RU-dmitri-medium`) скачана заранее и
+  монтируется только для чтения; при потере — заново с HuggingFace (каталог
+  `rhasspy/piper-voices`), контрольные суммы зафиксированы в `docs/PLAN.md`
+  (этап 24). Отсутствующая модель не роняет старт (C2): `/health` и
+  `/v1/audio/speech` отвечают 503 с причиной в теле, контейнер остаётся жив
+  для диагностики.
 
 - Живость: порты наружу не публикуются, поэтому проверка изнутри контейнера:
 
@@ -230,7 +238,7 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | docling не healthy / документы не читаются | Первый старт до ~90 с; `docker compose logs docling`. В БД должно быть `rag.content_extraction_engine=docling`. Текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI, не Docling |
 | Генерация документов не срабатывает | Проверить живость: `curl -s http://127.0.0.1:8090/health`; `docker compose logs docgen`; регистрация MCP-сервера в БД: `docker compose exec postgres psql -U webui -d openwebui -c "SELECT value FROM config WHERE key='tool_server.connections';"` |
 | Ссылка `/gen/...` отдаёт 403 | Ссылка просрочена (24 ч) или изменён `DOCGEN_SIGNING_KEY` — перегенерировать файл вызовом инструмента в чате (раздел 3) |
-| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверить `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui`. Если в логах ffmpeg `Error opening output ... No such file or directory` — удалён каталог кэша речи, пересоздать `mkdir -p` (раздел 4) |
+| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверить `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui`. Если tts не healthy, а `/health` отвечает 503 — модель голоса не найдена в `data/tts/` (деградация C2: старт не падает, причина — в теле 503 и в логах контейнера); проверить монтирование `./data/tts:/models:ro` и наличие `ru_RU-dmitri-medium.onnx`. Если в логах ffmpeg `Error opening output ... No such file or directory` — удалён каталог кэша речи, пересоздать `mkdir -p` (раздел 4) |
 | Транскрипт не на русском / язык определён неверно | С этапа 35 язык форсирует сервер whisper: `WHISPER_LANGUAGE=ru` — дефолт образа `web-ai-chat-whisper:1.0` (применяется, когда запрос не несёт language). Env `WHISPER_LANGUAGE` у open-webui (этап 26) с этапом 35 не действует — сохранён для отката на локальный whisper |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | При загрузке файла ошибка «File size should not exceed N MB» | Лимит OWUI хранится в БД: таблица `config`, ключ `rag.file.max_size` (МБ; перекрывает env `FILE_MAX_SIZE`). Правка: `docker compose exec postgres psql -U webui -d openwebui -c "UPDATE config SET value='500' WHERE key='rag.file.max_size';"` и `docker compose restart open-webui`. Цепочка потолков: OWUI 500 МБ (2026-12-29) → relay nginx `client_max_body_size 500m` (`apps/relay/nginx.conf`) → Caddy `request_body max_size 2GB` |
@@ -328,7 +336,7 @@ VRAM-стена та же, что у ComfyUI (раздел 9): один GPU-по
 
 Модель предзагружена: `data/whisper/models/large-v3-turbo` (репозиторий `deepdml/faster-whisper-large-v3-turbo-ct2`, ~1,6 ГБ; у Systran готового ct2-репозитория turbo нет) — в рантайме ничего не скачивается. Язык: русский форсируется сервером (`WHISPER_LANGUAGE=ru` — дефолт образа; применяется, когда запрос не несёт language). Для длинных записей: пакетный вывод (`BatchedInferencePipeline`, `WHISPER_BATCH_SIZE=8`) и VAD-фильтр (`WHISPER_VAD_FILTER=true`). Таймаут цепочки: OWUI `AIOHTTP_CLIENT_TIMEOUT=3600` (docker-compose.yml, этап 35), релей — 3600 с; час аудио транскрибируется за 4–5 минут (замеренный RTF ~0,07 против ~0,33 у локального `small` на CPU).
 
-Образ: `docker build -t web-ai-chat-whisper:1.0 apps/whisper` (конвенции как у tts/docgen/comfyui: uid 1000, cap_drop ALL, no-new-privileges, cpuset узла 0); снимок зависимостей — `apps/whisper/requirements.lock.txt` (av и ctranslate2 закреплены по версиям живого контейнера OWUI: av 19.x ломает faster-whisper 1.2.1).
+Образ: `docker build -t web-ai-chat-whisper:1.0 -f apps/whisper/Dockerfile .` (контекст — корень репозитория, как у docgen/tts — C2/D3; конвенции как у tts/docgen/comfyui: uid 1000, cap_drop ALL, no-new-privileges, cpuset узла 0); снимок зависимостей — `apps/whisper/requirements.lock.txt` (av и ctranslate2 закреплены по версиям живого контейнера OWUI: av 19.x ломает faster-whisper 1.2.1).
 
 ### Проверка и тест
 

@@ -4,7 +4,6 @@
 регистрирует их в MCP-сервере до создания HTTP-приложения.
 """
 
-import asyncio
 import hmac
 import time
 from contextlib import asynccontextmanager
@@ -12,11 +11,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from mcp.server.transport_security import TransportSecuritySettings
+from servicekit import background, health_response
 
 from docgen import editors, generators  # noqa: F401  (регистрация инструментов MCP)
 from docgen.config import GEN_DIR, SAFE_NAME_RE
 from docgen.mcp import mcp
-from docgen.security import _cleanup_loop, make_token
+from docgen.security import _cleanup_loop, make_token, validate_signing_key
 
 # Защита от DNS rebinding (OWUI подключается с Host: docgen:8090; с хоста —
 # 127.0.0.1:8090 / localhost:8090). Сервис не доступен браузерам: только
@@ -37,22 +37,27 @@ mcp_app = mcp.streamable_http_app(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Ключ подписи — ошибка конфигурации: отказ запуска, а не деградация (C2).
+    validate_signing_key()
     # Примонтированные Starlette-подприложения сами lifespan-событий не
     # получают: task group менеджера сессий (streamable HTTP) запускается из
-    # lifespan родительского приложения.
-    async with mcp_app.router.lifespan_context(mcp_app):
-        task = asyncio.create_task(_cleanup_loop())
+    # lifespan родительского приложения. Автоочистка — фоновая задача с
+    # гарантированной отменой (servicekit.background).
+    async with mcp_app.router.lifespan_context(mcp_app), background(_cleanup_loop()):
         yield
-        task.cancel()
 
 
 app = FastAPI(title="docgen", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @app.get("/health")
-def health() -> dict:
-    """Healthcheck для docker-compose и внешнего наблюдения."""
-    return {"status": "ok"}
+def health():
+    """Healthcheck для docker-compose и внешнего наблюдения.
+
+    У docgen нет загружаемой модели — состояние всегда готово, поэтому
+    health_response без state (единый формат каркаса, C2).
+    """
+    return health_response()
 
 
 @app.get("/gen/{filename}")

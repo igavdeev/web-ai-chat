@@ -73,7 +73,7 @@ async def test_speech_model_not_loaded(client):
 
 
 async def test_speech_ok_wav(client, monkeypatch):
-    monkeypatch.setattr(tts, "_voice", FakeVoice())
+    monkeypatch.setattr(tts._state, "model", FakeVoice())
     resp = await client.post("/v1/audio/speech", json=speech())
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "audio/wav"

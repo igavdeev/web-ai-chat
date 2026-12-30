@@ -31,8 +31,8 @@ flowchart TD
         vk["valkey (valkey/valkey:9-alpine) — кэш, WebSocket (pub/sub, канал socketio)"]
         sx["searxng (searxng/searxng:2026.12.26-34c191342) — веб-поиск, без внешних API-ключей"]
         dl["docling (docling-serve v1.43.0; 5001 только внутри сети ai) — конвертация docx/xlsx/pptx/pdf → markdown"]
-        docgen["docgen (локальная сборка apps/docgen; 127.0.0.1:8090 + сеть ai)<br>MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen"]
-        tts["tts (локальная сборка apps/tts; порты не публикуются, только сеть ai)<br>Piper ru_RU-dmitri-medium: POST /v1/audio/speech (OpenAI-совместимый API)"]
+        docgen["docgen (локальная сборка, корневой контекст; 127.0.0.1:8090 + сеть ai)<br>MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen"]
+        tts["tts (локальная сборка, корневой контекст; порты не публикуются, только сеть ai)<br>Piper ru_RU-dmitri-medium: POST /v1/audio/speech (OpenAI-совместимый API)"]
     end
     owui -->|"история, настройки, RAG"| pg
     owui -->|"WEBSOCKET_MANAGER=redis, db 1"| vk
@@ -59,8 +59,8 @@ flowchart TD
 | searxng | `searxng/searxng:2026.12.26-34c191342` (закреплён тегом релиза) | bridge `ai` | 8080 (внутренний) | веб-поиск (`http://searxng:8080/search?q=<query>&format=json`) |
 | llm-relay | сборка `./apps/relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-swap с подменой Host |
 | docling | `ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}` (закреплён релизным тегом) | bridge `ai` | 5001 (внутренний) | конвертация docx/xlsx/pptx/pdf → markdown (раздел 13) |
-| docgen | локальная сборка `./apps/docgen` (`web-ai-chat-docgen:1.0`) | bridge `ai` | 127.0.0.1:8090→8090 | песочница генерации документов по MCP (раздел 14) |
-| tts | локальная сборка `./apps/tts` (`web-ai-chat-tts:1.0`, закреплён ID образа) | bridge `ai` | не публикуется | синтез речи, Piper `ru_RU-dmitri-medium` (раздел 15) |
+| docgen | локальная сборка из корневого контекста (`web-ai-chat-docgen:1.0`, dockerfile `apps/docgen/Dockerfile`) | bridge `ai` | 127.0.0.1:8090→8090 | песочница генерации документов по MCP (раздел 14) |
+| tts | локальная сборка из корневого контекста (`web-ai-chat-tts:1.0`, закреплён ID образа, dockerfile `apps/tts/Dockerfile`) | bridge `ai` | не публикуется | синтез речи, Piper `ru_RU-dmitri-medium` (раздел 15) |
 | open-webui | `ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}` (закреплён релизным тегом, см. раздел 12) | bridge `ai` | 127.0.0.1:3000→8080 | веб-интерфейс, API, оркестрация |
 
 Все контейнеры: `restart: no` (ручной запуск), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
@@ -68,6 +68,12 @@ flowchart TD
 Расширения cpuset до 0-31 (2026-12-23: open-webui и docling — под CPU-транскрибацию
 whisper и крупные PDF) отменены 2026-12-29: транскрибация вынесена в GPU-контейнер
 whisper (этап 35), общий cpuset — узел 1.
+
+Локальные образы docgen/tts/whisper собираются из корневого контекста репозитория
+(`dockerfile apps/<сервис>/Dockerfile`, исключения — корневой `.dockerignore`) и
+используют общий каркас запуска/health `apps/common/servicekit.py` (план улучшений
+C2/D3): типизированное состояние `ServiceState`, деградация в 503 при ошибке
+загрузки модели — у tts отсутствующая модель больше не роняет старт RuntimeError'ом.
 `open-webui` стартует только после healthy у postgres, valkey, searxng, docling и tts
 (`depends_on`).
 У searxng урезаны привилегии (`cap_drop: [ALL]`, добавлены только CHOWN/SETGID/SETUID).
@@ -366,7 +372,8 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
 
 ## 14. Генерация документов (docgen)
 
-- Локальный образ `web-ai-chat-docgen:1.0` (сборка `./apps/docgen`): FastAPI +
+- Локальный образ `web-ai-chat-docgen:1.0` (сборка из корневого контекста,
+  dockerfile `apps/docgen/Dockerfile`): FastAPI +
   MCP-сервер (Streamable HTTP, эндпоинт `/mcp`). Зависимости запечены в образ при
   сборке — контейнер в интернет не выходит.
 - Инструменты (этап 19): `gen_ping`, `create_docx`, `create_xlsx`, `create_pptx`,
@@ -405,7 +412,8 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
   ComfyUI: swap выгружает чат-LLM на время транскрибации и возвращает её после
   `globalTTL`.
 - **Синтез (TTS)** — сервис `tts`: локальный образ `web-ai-chat-tts:1.0`
-  (сборка `./apps/tts`, закреплён ID образа; база `python:3.12-slim`,
+  (сборка из корневого контекста, dockerfile `apps/tts/Dockerfile`, закреплён
+  ID образа; база `python:3.12-slim`,
   `piper-tts==1.9.2` закреплён строго — версия этапа 23; снимок зависимостей
   `requirements.lock.txt`). Движок — Piper (решение этапа 23: единственный
   реализуемый русский кандидат — MeloTTS не имеет ru-модели, F5-TTS обучен

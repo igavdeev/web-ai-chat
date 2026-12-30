@@ -17,6 +17,18 @@ from docgen.config import (
 )
 
 
+def validate_signing_key() -> None:
+    """Проверка ключа подписи на старте (C2: ошибка конфигурации — отказ запуска).
+
+    В отличие от загрузки моделей (деградация в 503 через servicekit), без
+    ключа подписи сервис неработоспособен по смыслу: ссылки нельзя ни
+    выпустить, ни проверить. Вызывается из lifespan до всего остального —
+    fail-fast: контейнер не стартует, причина видна в логах.
+    """
+    if not SIGNING_KEY:
+        raise RuntimeError("DOCGEN_SIGNING_KEY не задан — отказ запуска (см. .env.example)")
+
+
 def make_token(filename: str, exp: int) -> str:
     """Токен ссылки скачивания: HMAC-SHA256("<файл>|<exp>"), base64url без выравнивания."""
     digest = hmac.new(SIGNING_KEY.encode(), f"{filename}|{exp}".encode(), hashlib.sha256).digest()

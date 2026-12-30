@@ -19,6 +19,11 @@ DEPS = REPO / "tests" / ".deps"
 if str(DEPS) not in sys.path:
     sys.path.insert(0, str(DEPS))
 
+# apps/common — общий каркас сервисов (servicekit, C2/D3 плана улучшений):
+# app.py сервисов импортируют его как верхний модуль (в образах — /app/servicekit.py).
+if str(REPO / "apps" / "common") not in sys.path:
+    sys.path.insert(0, str(REPO / "apps" / "common"))
+
 # Временные каталоги сессии: /gen docgen, TMPDIR whisper, модели tts
 TMP_ROOT = Path(tempfile.mkdtemp(prefix="web-ai-chat-tests-"))
 GEN_DIR = TMP_ROOT / "gen"
