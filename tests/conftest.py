@@ -49,7 +49,12 @@ def _load_app(module_name: str, rel_path: str):
     return module
 
 
-docgen = _load_app("docgen_app", "apps/docgen/app.py")
+# docgen — пакет apps/docgen/docgen (D1 плана улучшений): apps/docgen добавляется
+# в sys.path, модуль импортируется после настройки окружения (config читает
+# переменные при импорте).
+if str(REPO / "apps" / "docgen") not in sys.path:
+    sys.path.insert(0, str(REPO / "apps" / "docgen"))
+docgen = importlib.import_module("docgen.server")
 whisper = _load_app("whisper_app", "apps/whisper/app.py")
 tts = _load_app("tts_app", "apps/tts/app.py")
 

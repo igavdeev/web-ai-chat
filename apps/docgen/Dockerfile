@@ -19,7 +19,7 @@ RUN apt-get update \
 COPY requirements.lock.txt /app/requirements.lock.txt
 RUN pip install --no-cache-dir -r requirements.lock.txt
 
-COPY app.py /app/app.py
+COPY docgen /app/docgen
 
 # Не-root пользователь с uid 1000 — совпадает с пользователем хоста igavdeev,
 # поэтому bind mount ./data/gen:/gen доступен записи для генерации файлов.
@@ -28,4 +28,4 @@ USER docgen
 
 EXPOSE 8090
 
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8090"]
+CMD ["uvicorn", "docgen.server:app", "--host", "0.0.0.0", "--port", "8090"]
