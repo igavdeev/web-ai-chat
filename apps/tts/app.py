@@ -113,6 +113,12 @@ def audio_speech(req: SpeechRequest) -> Response:
     if len(text) > MAX_INPUT_CHARS:
         raise HTTPException(400, f'input too long: {len(text)} > {MAX_INPUT_CHARS}')
 
+    if _voice is None:
+        # Защита на уровне типов: lifespan гарантирует загрузку до приёма
+        # запросов, но Optional это статически не доказывает (и на случай
+        # прямого вызова функции в обход жизненного цикла — 503, не 500).
+        raise HTTPException(503, 'voice model is not loaded')
+
     buf = io.BytesIO()
     with _synth_lock:
         with wave.open(buf, 'wb') as wf:

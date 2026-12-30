@@ -125,7 +125,7 @@ class CellEdit(BaseModel):
 
     sheet: str = Field(default="", description="Имя листа; пусто — активный лист")
     cell: str = Field(description="Адрес ячейки, например A1")
-    value: str = Field(description="Новое значение (числовые строки сохраняются числами)")
+    value: str = Field(description="Новое значение (числовые строки сохраняются числами; пустая строка — очистить ячейку)")
 
 
 class SheetRename(BaseModel):
@@ -390,7 +390,7 @@ def create_docx(
     from docx import Document
 
     doc = Document()
-    doc.add_heading(html_escape(title)[:500], level=0)
+    doc.add_heading(title[:500], level=0)  # python-docx экранирует XML сам
     for para in paragraphs:
         doc.add_paragraph(para)
     if table_headers or table_rows:
@@ -546,7 +546,7 @@ def create_pdf(
         rightMargin=2 * cm,
         topMargin=2 * cm,
         bottomMargin=2 * cm,
-        title=html_escape(title)[:200],
+        title=title[:200],  # метаданные — не разметка, экранирование не нужно
     )
     story = [Paragraph(html_escape(title), title_style)]
     for para in paragraphs:
@@ -703,9 +703,9 @@ def edit_xlsx(
 
     Источник и filename — как в edit_docx. set_cells — правки ячеек: sheet
     (имя листа; пусто — активный), cell (адрес, например A1), value (новое
-    значение; числовые строки сохраняются числами). rename_sheets —
-    переименования (old, new); применять после правок ячеек, если лист
-    переименовывается. Нужна хотя бы одна операция.
+    значение; числовые строки сохраняются числами, пустая строка — очистить
+    ячейку). rename_sheets — переименования (old, new); применять после
+    правок ячеек, если лист переименовывается. Нужна хотя бы одна операция.
     """
     set_cells = set_cells or []
     rename_sheets = rename_sheets or []
@@ -865,7 +865,9 @@ def edit_pdf(
         for page in reader.pages:
             writer.add_page(page)
     if rotate_pages:
-        degrees = rotate_degrees or 90
+        # rotate_degrees гарантированно не None и в (90, 180, 270) —
+        # валидация в начале edit_pdf (rotate_pages требует rotate_degrees)
+        degrees = rotate_degrees
         for index in _parse_page_spec(rotate_pages, len(writer.pages)):
             writer.pages[index - 1].rotate(degrees)
         parts.append(f"поворот {degrees}° на {rotate_pages}")
@@ -878,8 +880,6 @@ def edit_pdf(
             parts.append("метаданные пусты — не записаны")
     if (overlay_text or "").strip():
         parts.append(_apply_pdf_overlay(writer, overlay_text, overlay_pages or "all", overlay_font_size))
-    if not parts:
-        raise ValueError("Не заданы операции: metadata, rotate_pages, extract_pages, overlay_text")
 
     name = _edit_output_name(filename, source_file, ".pdf")
     path = GEN_DIR / name

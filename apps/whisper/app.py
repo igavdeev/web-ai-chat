@@ -82,6 +82,10 @@ def transcriptions(
 ):
     if not _state["ready"]:
         raise HTTPException(status_code=503, detail=_state["error"] or "loading")
+    # response_format проверяется до транскрипции: заведомо неверный формат
+    # не должен тратить время GPU (иначе 400 приходит после полной обработки)
+    if response_format not in ("text", "json", "verbose_json"):
+        raise HTTPException(status_code=400, detail=f"unsupported response_format: {response_format}")
 
     lang = (language or LANGUAGE or "").strip() or None
     suffix = os.path.splitext(file.filename or "")[1] or ".audio"
@@ -95,7 +99,7 @@ def transcriptions(
             batch_size=BATCH_SIZE,
             vad_filter=VAD_FILTER,
             beam_size=beam_size or 5,
-            temperature=temperature if temperature is not None else 0.0,
+            temperature=temperature,
         )
         seg_list = list(segments)  # генератор уже прочитан — материализуем сразу
         text = "".join(seg.text for seg in seg_list).strip()
@@ -105,15 +109,13 @@ def transcriptions(
     log.info("transcribed %s: lang=%s p=%.2f chars=%d", file.filename, info.language, info.language_probability, len(text))
     if response_format == "text":
         return PlainTextResponse(text)
-    if response_format in ("json", "verbose_json"):
-        body = {"text": text}
-        if response_format == "verbose_json":
-            body["task"] = "transcribe"
-            body["language"] = info.language
-            body["duration"] = info.duration
-            body["segments"] = [
-                {"id": i, "start": s.start, "end": s.end, "text": s.text}
-                for i, s in enumerate(seg_list)
-            ]
-        return JSONResponse(body)
-    raise HTTPException(status_code=400, detail=f"unsupported response_format: {response_format}")
+    body = {"text": text}
+    if response_format == "verbose_json":
+        body["task"] = "transcribe"
+        body["language"] = info.language
+        body["duration"] = info.duration
+        body["segments"] = [
+            {"id": i, "start": s.start, "end": s.end, "text": s.text}
+            for i, s in enumerate(seg_list)
+        ]
+    return JSONResponse(body)
