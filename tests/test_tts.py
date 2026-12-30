@@ -10,7 +10,6 @@ import wave
 
 import httpx
 import pytest
-
 from conftest import tts
 
 BASE_URL = "http://testserver"
@@ -28,9 +27,7 @@ class FakeVoice:
 
 @pytest.fixture
 def client():
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=tts.app), base_url=BASE_URL
-    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=tts.app), base_url=BASE_URL)
 
 
 def speech(**overrides):

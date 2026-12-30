@@ -40,9 +40,7 @@ _state = {"model": None, "ready": False, "error": None}
 
 def _load() -> None:
     log.info("loading model %s device=%s compute_type=%s", MODEL, DEVICE, COMPUTE_TYPE)
-    model = WhisperModel(
-        MODEL, device=DEVICE, compute_type=COMPUTE_TYPE, download_root=MODEL_DIR
-    )
+    model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE_TYPE, download_root=MODEL_DIR)
     _state["model"] = BatchedInferencePipeline(model)
     _state["ready"] = True
     log.info("model loaded")
@@ -54,7 +52,7 @@ async def lifespan(_: FastAPI):
     # llama-swap держит старт до прохождения checkEndpoint, запросы не теряются.
     try:
         _load()
-    except Exception as exc:  # noqa: BLE001 — логируем и падаем в 503
+    except Exception as exc:  # широкий except осознанный: логируем, /health ответит 503
         _state["error"] = str(exc)
         log.exception("model load failed")
     yield
@@ -73,7 +71,8 @@ def health():
 @app.post("/v1/audio/transcriptions")
 def transcriptions(
     file: UploadFile = File(...),
-    model: str = Form(None),  # noqa: ARG001 — единственная модель, поле принимается
+    # Единственная модель; поле принимается ради совместимости с API OpenAI
+    model: str = Form(None),
     language: str = Form(None),
     response_format: str = Form("json"),
     # Дефолт 0.0, а не None: BatchedInferencePipeline передаёт temperature в
@@ -124,7 +123,9 @@ def transcriptions(
         if path:
             os.unlink(path)
 
-    log.info("transcribed %s: lang=%s p=%.2f chars=%d", file.filename, info.language, info.language_probability, len(text))
+    log.info(
+        "transcribed %s: lang=%s p=%.2f chars=%d", file.filename, info.language, info.language_probability, len(text)
+    )
     if response_format == "text":
         return PlainTextResponse(text)
     body = {"text": text}
@@ -132,8 +133,5 @@ def transcriptions(
         body["task"] = "transcribe"
         body["language"] = info.language
         body["duration"] = info.duration
-        body["segments"] = [
-            {"id": i, "start": s.start, "end": s.end, "text": s.text}
-            for i, s in enumerate(seg_list)
-        ]
+        body["segments"] = [{"id": i, "start": s.start, "end": s.end, "text": s.text} for i, s in enumerate(seg_list)]
     return JSONResponse(body)

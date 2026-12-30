@@ -18,16 +18,16 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel
 from piper_tts import PiperVoice
+from pydantic import BaseModel
 
-MODEL_DIR = os.getenv('TTS_MODEL_DIR', '/models')
-MAX_INPUT_CHARS = int(os.getenv('TTS_MAX_INPUT_CHARS', '20000'))
+MODEL_DIR = os.getenv("TTS_MODEL_DIR", "/models")
+MAX_INPUT_CHARS = int(os.getenv("TTS_MAX_INPUT_CHARS", "20000"))
 
 # Единственный русский голос в репозитории rhasspy/piper-voices (этап 23);
 # модель и голос — одно имя файла в TTS_MODEL_DIR.
-VOICE_ID = 'ru_RU-dmitri-medium'
-VOICE_NAME = 'Dmitri (ru_RU)'
+VOICE_ID = "ru_RU-dmitri-medium"
+VOICE_NAME = "Dmitri (ru_RU)"
 MODEL_ID = VOICE_ID
 
 _voice: PiperVoice | None = None
@@ -39,53 +39,53 @@ _synth_lock = threading.Lock()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _voice
-    path = os.path.join(MODEL_DIR, f'{VOICE_ID}.onnx')
+    path = os.path.join(MODEL_DIR, f"{VOICE_ID}.onnx")
     if not os.path.exists(path):
         raise RuntimeError(
-            f'Модель голоса не найдена: {path} '
-            '(ожидаемо монтирование data/tts/:/models:ro; контрольная сумма — в PLAN.md, этап 24)'
+            f"Модель голоса не найдена: {path} "
+            "(ожидаемо монтирование data/tts/:/models:ro; контрольная сумма — в PLAN.md, этап 24)"
         )
     _voice = PiperVoice.load(path)
     yield
 
 
-app = FastAPI(title='tts', version='1.0', lifespan=lifespan)
+app = FastAPI(title="tts", version="1.0", lifespan=lifespan)
 
 
 def _models() -> list[dict]:
-    return [{'id': MODEL_ID, 'object': 'model', 'owned_by': 'piper'}]
+    return [{"id": MODEL_ID, "object": "model", "owned_by": "piper"}]
 
 
 def _voices() -> list[dict]:
-    return [{'id': VOICE_ID, 'name': VOICE_NAME, 'locale': 'ru-RU'}]
+    return [{"id": VOICE_ID, "name": VOICE_NAME, "locale": "ru-RU"}]
 
 
-@app.get('/health')
+@app.get("/health")
 def health() -> dict:
-    return {'status': 'ok', 'model': MODEL_ID, 'voice': VOICE_ID}
+    return {"status": "ok", "model": MODEL_ID, "voice": VOICE_ID}
 
 
-@app.get('/v1/models')
+@app.get("/v1/models")
 def v1_models() -> dict:
     # Формат OpenAI; OWUI разбирает его в запасной ветке /models.
-    return {'object': 'list', 'data': _models()}
+    return {"object": "list", "data": _models()}
 
 
-@app.get('/v1/audio/models')
+@app.get("/v1/audio/models")
 def v1_audio_models() -> dict:
     # Основной путь OWUI 0.14.3: data.get('models', []).
-    return {'models': _models()}
+    return {"models": _models()}
 
 
-@app.get('/v1/voices')
+@app.get("/v1/voices")
 def v1_voices() -> dict:
-    return {'voices': _voices()}
+    return {"voices": _voices()}
 
 
-@app.get('/v1/audio/voices')
+@app.get("/v1/audio/voices")
 def v1_audio_voices() -> dict:
     # Основной путь OWUI 0.14.3: {v['id']: v['name'] for v in data['voices']}.
-    return {'voices': _voices()}
+    return {"voices": _voices()}
 
 
 class SpeechRequest(BaseModel):
@@ -95,32 +95,31 @@ class SpeechRequest(BaseModel):
     response_format: str | None = None
 
 
-@app.post('/v1/audio/speech')
+@app.post("/v1/audio/speech")
 def audio_speech(req: SpeechRequest) -> Response:
     if req.model != MODEL_ID:
-        raise HTTPException(400, f'Unknown model: {req.model!r} (ожидался {MODEL_ID!r})')
+        raise HTTPException(400, f"Unknown model: {req.model!r} (ожидался {MODEL_ID!r})")
     voice = req.voice or VOICE_ID
     if voice != VOICE_ID:
-        raise HTTPException(400, f'Unknown voice: {voice!r} (ожидался {VOICE_ID!r})')
-    fmt = req.response_format or 'wav'
-    if fmt != 'wav':
+        raise HTTPException(400, f"Unknown voice: {voice!r} (ожидался {VOICE_ID!r})")
+    fmt = req.response_format or "wav"
+    if fmt != "wav":
         # Piper умеет только PCM/WAV; перекодирование в mp3 делает OWUI
         # (transcode_audio_to_mp3), формат клиенту не нужен.
-        raise HTTPException(400, f'Unsupported response_format: {fmt!r} (поддерживается wav)')
+        raise HTTPException(400, f"Unsupported response_format: {fmt!r} (поддерживается wav)")
     text = req.input.strip()
     if not text:
-        raise HTTPException(400, 'input is empty')
+        raise HTTPException(400, "input is empty")
     if len(text) > MAX_INPUT_CHARS:
-        raise HTTPException(400, f'input too long: {len(text)} > {MAX_INPUT_CHARS}')
+        raise HTTPException(400, f"input too long: {len(text)} > {MAX_INPUT_CHARS}")
 
     if _voice is None:
         # Защита на уровне типов: lifespan гарантирует загрузку до приёма
         # запросов, но Optional это статически не доказывает (и на случай
         # прямого вызова функции в обход жизненного цикла — 503, не 500).
-        raise HTTPException(503, 'voice model is not loaded')
+        raise HTTPException(503, "voice model is not loaded")
 
     buf = io.BytesIO()
-    with _synth_lock:
-        with wave.open(buf, 'wb') as wf:
-            _voice.synthesize_wav(text, wf)
-    return Response(content=buf.getvalue(), media_type='audio/wav')
+    with _synth_lock, wave.open(buf, "wb") as wf:
+        _voice.synthesize_wav(text, wf)
+    return Response(content=buf.getvalue(), media_type="audio/wav")

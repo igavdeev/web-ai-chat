@@ -1,0 +1,31 @@
+# Конфигурация ruff (PLAN E1-lint).
+# Запуск: tests/.deps/bin/ruff check apps tests
+#         tests/.deps/bin/ruff format --check apps tests
+# Установка зависимостей: python3 -m pip install --target tests/.deps ruff
+
+# python:3.12-slim во всех образах apps/
+target-version = "py312"
+line-length = 120
+
+# Сторонние зависимости тестов — не наш код, не линтить
+exclude = ["tests/.deps"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+# RUF001–003 («ambiguous Unicode») ложились бы на каждый русский текст:
+# кириллица визуально похожа на латиницу, но это обычный русский язык.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[lint.flake8-bugbear]
+# File/Form/Depends и подобные в значениях параметров — контракт FastAPI,
+# а не вызов функции при определении (B008 здесь ложен срабатывает).
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Cookie",
+    "fastapi.Depends",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Header",
+    "fastapi.Path",
+    "fastapi.Query",
+]

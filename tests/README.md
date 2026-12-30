@@ -38,6 +38,20 @@ PYTHONPATH=tests/.deps python3 -m pytest
   пустой ввод, превышение `TTS_MAX_INPUT_CHARS`; 503 без модели; 200 WAV
   (проверка через `wave`); формы `/v1/models` и `/v1/voices`.
 
+## Линтинг (PLAN E1-lint)
+
+ruff (конфиг — `ruff.toml` в корне репозитория) по `apps/` и `tests/`:
+
+```bash
+python3 -m pip install --target tests/.deps ruff   # если ещё не установлен
+tests/.deps/bin/ruff check apps tests
+tests/.deps/bin/ruff format --check apps tests
+```
+
+Перед коммитами подключён pre-commit (`.pre-commit-config.yaml`, хуки
+ruff-check/ruff-format). Активация: `pip install pre-commit && pre-commit install`.
+Без pre-commit — запускать команды выше вручную.
+
 ## Особенности docgen-тестов
 
 MCP-сценарии объединены в один тест (`test_mcp_tools_suite`) намеренно:

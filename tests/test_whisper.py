@@ -8,7 +8,6 @@ response_format и лимита размера идут до обращения 
 
 import httpx
 import pytest
-
 from conftest import TMP_TMP_DIR, whisper
 
 BASE_URL = "http://testserver"
@@ -38,9 +37,7 @@ class FakeModel:
 
 @pytest.fixture
 def client():
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=whisper.app), base_url=BASE_URL
-    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=whisper.app), base_url=BASE_URL)
 
 
 @pytest.fixture
@@ -86,9 +83,7 @@ async def test_transcribe_bad_format(client, ready_model):
 
 
 async def test_transcribe_no_file(client, ready_model):
-    resp = await client.post(
-        "/v1/audio/transcriptions", data={"response_format": "text"}
-    )
+    resp = await client.post("/v1/audio/transcriptions", data={"response_format": "text"})
     assert resp.status_code == 422
 
 
@@ -102,25 +97,19 @@ async def test_transcribe_too_large(client, ready_model):
 
 
 async def test_transcribe_ok_text(client, ready_model):
-    resp = await post_transcriptions(
-        client, b"RIFFdata", "a.wav", response_format="text"
-    )
+    resp = await post_transcriptions(client, b"RIFFdata", "a.wav", response_format="text")
     assert resp.status_code == 200
     assert resp.text == "привет мир"
 
 
 async def test_transcribe_ok_json(client, ready_model):
-    resp = await post_transcriptions(
-        client, b"RIFFdata", "a.wav", response_format="json"
-    )
+    resp = await post_transcriptions(client, b"RIFFdata", "a.wav", response_format="json")
     assert resp.status_code == 200
     assert resp.json() == {"text": "привет мир"}
 
 
 async def test_transcribe_ok_verbose_json(client, ready_model):
-    resp = await post_transcriptions(
-        client, b"RIFFdata", "a.wav", response_format="verbose_json"
-    )
+    resp = await post_transcriptions(client, b"RIFFdata", "a.wav", response_format="verbose_json")
     assert resp.status_code == 200
     body = resp.json()
     assert body["text"] == "привет мир"

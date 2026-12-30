@@ -25,11 +25,11 @@ import hashlib
 import hmac
 import io
 import logging
-from html import escape as html_escape
 import os
 import re
 import time
 from contextlib import asynccontextmanager
+from html import escape as html_escape
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -125,7 +125,9 @@ class CellEdit(BaseModel):
 
     sheet: str = Field(default="", description="Имя листа; пусто — активный лист")
     cell: str = Field(description="Адрес ячейки, например A1")
-    value: str = Field(description="Новое значение (числовые строки сохраняются числами; пустая строка — очистить ячейку)")
+    value: str = Field(
+        description="Новое значение (числовые строки сохраняются числами; пустая строка — очистить ячейку)"
+    )
 
 
 class SheetRename(BaseModel):
@@ -171,7 +173,7 @@ def _resolve_name(requested: str, ext: str) -> str:
             candidate = f"{stem}-{counter}{ext}"
             counter += 1
             if counter > 1000:
-                raise ValueError("Слишком много файлов с таким именем — укажите другое имя")
+                raise ValueError("Слишком много файлов с таким именем — укажите другое имя") from None
             continue
         os.close(fd)
         return candidate
@@ -204,8 +206,7 @@ def _write_and_link(path: Path) -> str:
     size = path.stat().st_size
     hours = max(1, LINK_TTL_SECONDS // 3600)
     return (
-        f"Файл {path.name} создан ({size} байт). "
-        f"Ссылка для скачивания (действует {hours} ч.): {make_link(path.name)}"
+        f"Файл {path.name} создан ({size} байт). Ссылка для скачивания (действует {hours} ч.): {make_link(path.name)}"
     )
 
 
@@ -218,7 +219,7 @@ def _load_source(source_file: str | None, content_base64: str | None, ext: str) 
         name = source_file.strip()
         if not SAFE_NAME_RE.fullmatch(name):
             raise ValueError("Недопустимое имя файла-источника")
-        _, dot, dot_ext = name.rpartition(".")
+        _, _, dot_ext = name.rpartition(".")
         if ("." + dot_ext).lower() != ext:
             raise ValueError(f"Файл-источник должен иметь расширение {ext}")
         path = GEN_DIR / name
@@ -250,8 +251,10 @@ def _edit_result(path: Path, summary: str) -> str:
     """Итоговый ответ инструмента правки: сводка операций, размер, ссылка."""
     size = path.stat().st_size
     hours = max(1, LINK_TTL_SECONDS // 3600)
-    return f"{summary} Файл {path.name} сохранён ({size} байт). " \
+    return (
+        f"{summary} Файл {path.name} сохранён ({size} байт). "
         f"Ссылка для скачивания (действует {hours} ч.): {make_link(path.name)}"
+    )
 
 
 def _parse_page_spec(spec: str, total: int) -> list[int]:
@@ -458,7 +461,7 @@ def create_xlsx(filename: str, sheets: list[XlsxSheet]) -> str:
             for column, value in enumerate(row, start=1):
                 worksheet.cell(row=row_index, column=column, value=_cell_value(str(value)))
         widths: dict[int, int] = {}
-        for row in [sheet.headers] + sheet.rows:
+        for row in [sheet.headers, *sheet.rows]:
             for column, value in enumerate(row, start=1):
                 widths[column] = max(widths.get(column, 8), min(len(str(value)) + 2, 60))
         for column, width in widths.items():
@@ -539,7 +542,7 @@ def create_pdf(
     from reportlab.lib.units import cm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     if "DejaVu" not in pdfmetrics.getRegisteredFontNames():
         # Шрифт DejaVu (юникод-кириллица) запечён в образ: fonts-dejavu-core.
@@ -564,7 +567,6 @@ def create_pdf(
     for para in paragraphs:
         story.append(Paragraph(html_escape(para).replace("\n", "<br/>"), body_style))
     if table_headers or table_rows:
-        columns = max([len(table_headers)] + [len(row) for row in table_rows])
         data = [[Paragraph(html_escape(str(cell)), cell_style) for cell in row] for row in table_rows]
         if table_headers:
             data.insert(0, [Paragraph(html_escape(str(header)), cell_style) for header in table_headers])
@@ -904,7 +906,6 @@ def _apply_pdf_overlay(writer, text: str, pages_spec: str, font_size: int) -> st
     """Текстовый поверхный слой (этап 34): PDF-страница с текстом накладывается
     на указанные страницы исходного документа."""
     from pypdf import PdfReader
-
     from reportlab.lib.units import cm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont

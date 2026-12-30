@@ -224,7 +224,17 @@ docgen, tts, whisper решают одну задачу (загрузить мо
       task group менеджера сессий; повторный вход с новым event loop и выход из cancel
       scope в чужой задаче невозможны). Проверка: `PYTHONPATH=tests/.deps python3 -m pytest`
       → `25 passed`. Инструкция — `tests/README.md`.
-- [ ] E1-lint: ruff (+ форматирование) по трём app.py; запуск перед коммитами (pre-commit или CI).
+- [x] E1-lint: ruff (+ форматирование) по трём app.py; запуск перед коммитами (pre-commit или CI).
+      Выполнено 30.12.2026: `ruff.toml` (правила E/F/W/I/UP/B/SIM/RUF, line-length 120,
+      target py312; RUF001–003 отключены — ложились бы на русский текст; B008 снят через
+      `extend-immutable-calls` для `File`/`Form`/`Depends`). Исправлено: мёртвая переменная
+      `columns` в create_pdf (F841), `raise ... from None` (B904), `[sheet.headers, *rows]`
+      (RUF005), неиспользуемая распаковка `dot` (RUF059), устаревшие `noqa` (RUF100),
+      сортировка импортов, вложенные `with`, переводы строк в концах файлов; применён
+      `ruff format` (6 файлов). Проверка: `ruff check apps tests` → All checks passed,
+      `pytest` → 25 passed. Pre-commit: `.pre-commit-config.yaml` (ruff-pre-commit
+      v0.17.8, хуки ruff-check --fix + ruff-format); активация — `pip install pre-commit
+      && pre-commit install` (на хосте не установлен, выполняется по желанию).
 
 ### E2. Мелочи
 - `logs/`, `run/` — пустые каталоги-«вехи», git их не хранит; смысл теряется.
@@ -257,3 +267,5 @@ B1 (+ проверка) → B3 (+ проверка) → C3 → C5 → C4 → A7 
 **P2 — структура и качество, по мере надобности:**
 E1 (тесты — сделать первыми из P2, они страхуют остальное) → E1-lint → D1–D3 + C2
 → C1 → B2 → E2.
+Выполнено 30.12.2026: E1 (25 тестов, `tests/`, 25 passed) и E1-lint (ruff чист,
+pre-commit-конфиг добавлен). Далее по порядку: D1–D3 + C2.

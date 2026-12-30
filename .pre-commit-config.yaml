@@ -1,0 +1,11 @@
+# Pre-commit hooks (PLAN E1-lint): ruff check + форматирование.
+# Активация на машине: pip install pre-commit && pre-commit install
+# Ручной запуск без хука: tests/.deps/bin/ruff check apps tests
+#                        tests/.deps/bin/ruff format --check apps tests
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
