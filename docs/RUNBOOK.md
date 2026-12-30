@@ -5,7 +5,13 @@
 
 ## 1. Запуск и остановка
 
-Запуск ручной (`restart: no` у всех сервисов — после перезагрузки хоста стек сам не поднимется).
+Автозапуск при загрузке хоста: у всех сервисов `restart: unless-stopped` (docker-демон
+включён в автозапуск — `systemctl is-enabled docker` → enabled). Вручную остановленные
+до выключения контейнеры автоматически не поднимаются — запуск командой ниже. Нюанс
+перезагрузки: условия `depends_on: service_healthy` действуют только для
+`docker compose up`; при старте демоном контейнеры поднимаются параллельно, поэтому
+open-webui может кратковременно перезапускаться, пока postgres/valkey/searxng/docling/tts
+проходят healthcheck (затем стабилизируется сам).
 Исключение — llama-swap: системный юнит `/etc/systemd/system/llama-swap.service`
 включён в автозапуск (`systemctl start|stop|restart|status llama-swap`,
 логи — `journalctl -u llama-swap`).

@@ -63,7 +63,8 @@ flowchart TD
 | tts | локальная сборка из корневого контекста (`web-ai-chat-tts:1.0`, закреплён ID образа, dockerfile `apps/tts/Dockerfile`) | bridge `ai` | не публикуется | синтез речи, Piper `ru_RU-dmitri-medium` (раздел 15) |
 | open-webui | `ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}` (закреплён релизным тегом, см. раздел 12) | bridge `ai` | 127.0.0.1:3000→8080 | веб-интерфейс, API, оркестрация |
 
-Все контейнеры: `restart: no` (ручной запуск), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
+Все контейнеры: `restart: unless-stopped` (автозапуск при загрузке хоста, кроме
+вручную остановленных), `cpuset: "8-15,24-31"` (NUMA-узел 1 —
 не конкурирует с GPU и моделью на узле 0), healthcheck + лог-ротация json-file 20м×5.
 Расширения cpuset до 0-31 (2026-12-23: open-webui и docling — под CPU-транскрибацию
 whisper и крупные PDF) отменены 2026-12-29: транскрибация вынесена в GPU-контейнер
@@ -453,7 +454,7 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
   из `.env` через compose).
 - **Изоляция** (этап 27): порты не публикуются, единственная сеть `ai`,
   `cap_drop: ALL`, `read_only`, tmpfs `/tmp`, `no-new-privileges`, non-root
-  (uid 1000), `restart: no`; секретов в контейнере нет (env — только дефолты
+  (uid 1000), `restart: unless-stopped`; секретов в контейнере нет (env — только дефолты
   базового образа, монтирование — только модель ro). Пробы: valkey — NOAUTH,
   API OWUI без ключа — 401, postgres — TCP доступен, учётных данных нет;
   egress в интернет возможен на уровне сети — то же наблюдение, что у docgen

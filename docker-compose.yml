@@ -3,7 +3,10 @@ name: web-ai-chat
 # Минимальное ядро: Open WebUI + PostgreSQL/pgvector + Valkey + SearXNG
 # + Docling (конвертер документов, этап 17) + docgen (песочница генерации
 # документов, этап 18) + tts (синтез речи, этап 24).
-# Запуск ручной (restart: no). Контейнеры на NUMA-узле 1 (CPU 8-15,24-31),
+# Автозапуск при загрузке хоста: у всех сервисов restart: unless-stopped —
+# docker-демон (systemctl is-enabled docker → enabled) поднимает контейнеры
+# при старте системы; остановленные вручную до выключения — не поднимаются.
+# Контейнеры на NUMA-узле 1 (CPU 8-15,24-31),
 # чтобы не конкурировать с GPU и моделью на узле 0. Расширения cpuset до 0-31
 # (2026-12-23: open-webui, docling) отменены 2026-12-29: транскрибация вынесена
 # в GPU-контейнер whisper под llama-swap (этап 35), узел 0 снова занят swap'ом.
@@ -11,7 +14,7 @@ name: web-ai-chat
 services:
   postgres:
     image: pgvector/pgvector:${PGVECTOR_VERSION:-1.0.0-pg19}
-    restart: no
+    restart: unless-stopped
     cpuset: "8-15,24-31"
     networks: [ai]
     environment:
@@ -34,7 +37,7 @@ services:
 
   valkey:
     image: valkey/valkey:${VALKEY_VERSION:-9-alpine}
-    restart: no
+    restart: unless-stopped
     cpuset: "8-15,24-31"
     networks: [ai]
     environment:
@@ -58,7 +61,7 @@ services:
     # Тег закреплён (политика проекта «образы пиннить»); digest совпадает с
     # digest рабочего локального образа latest на момент закрепления (30.12.2026)
     image: docker.io/searxng/searxng:${SEARXNG_VERSION:-2026.12.26-34c191342}
-    restart: no
+    restart: unless-stopped
     cpuset: "8-15,24-31"
     networks: [ai]
     environment:
@@ -88,7 +91,7 @@ services:
     # пересылке (apps/relay/nginx.conf). В LAN наружу не торчит.
     build: ./apps/relay
     image: web-ai-chat-llm-relay:1.0
-    restart: no
+    restart: unless-stopped
     cpuset: "8-15,24-31"
     network_mode: host
     healthcheck:
@@ -114,7 +117,7 @@ services:
     # Наружу не публикуется — доступен только из сети ai по имени docling:5001
     # (это значение по умолчанию у DOCLING_SERVER_URL в Open WebUI).
     image: ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}
-    restart: no
+    restart: unless-stopped
     # 2026-12-24: cpuset расширен с 8-15,24-31 до 0-31 — конвертация крупных PDF
     # (например, 262 страницы) упирается в CPU (torch, TableFormer). 2026-12-29:
     # откат к 8-15,24-31 (общий cpuset стека — узел 1); при заметном замедлении
@@ -154,7 +157,7 @@ services:
       context: .
       dockerfile: apps/docgen/Dockerfile
     image: web-ai-chat-docgen:1.0
-    restart: no
+    restart: unless-stopped
     cpuset: "8-15,24-31"
     networks: [ai]
     ports:
@@ -198,7 +201,7 @@ services:
       context: .
       dockerfile: apps/tts/Dockerfile
     image: web-ai-chat-tts:1.0
-    restart: no
+    restart: unless-stopped
     cpuset: "8-15,24-31"
     networks: [ai]
     environment:
@@ -238,7 +241,7 @@ services:
     # Обновление — через OWUI_VERSION в .env либо правкой этой строки; данные лежат
     # на bind mount хоста, смена образа историю не затрагивает.
     image: ghcr.io/open-webui/open-webui:${OWUI_VERSION:-0.14.3}
-    restart: no
+    restart: unless-stopped
     # 2026-12-23: cpuset расширялся до 0-31 (whisper `small` на CPU масштабировался
     # по потокам). С этапа 35 (2026-12-29) локальный whisper не используется
     # (audio.stt.engine=openai, транскрибация — в GPU-контейнере под llama-swap),
