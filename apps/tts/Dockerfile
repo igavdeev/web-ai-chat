@@ -1,8 +1,8 @@
-# tts — сервис синтеза речи (этап 24 PLAN.md).
+# tts — сервис синтеза речи.
 # Образ собирается локально из корневого контекста репозитория
-# (docker compose build tts; C2/D3: общий каркас apps/common/servicekit.py,
-# исключения — корневой .dockerignore) и закрепляется по ID образа
-# (см. запись этапа 24 в PLAN.md); снимок зависимостей — apps/tts/requirements.lock.txt.
+# (docker compose build tts; общий каркас apps/common/servicekit.py,
+# исключения — корневой .dockerignore) и закрепляется по ID образа;
+# снимок зависимостей — apps/tts/requirements.lock.txt.
 # Модель голоса в образ не запекается: монтируется из data/tts/ только для
 # чтения (TTS_MODEL_DIR=/models); в рантайме ничего не скачивается.
 # Проверено: piper-tts 1.9.2 + onnxruntime 1.32 импортируются на голом
@@ -18,7 +18,7 @@ WORKDIR /app
 COPY apps/tts/requirements.lock.txt /app/requirements.lock.txt
 RUN pip install --no-cache-dir -r requirements.lock.txt
 
-# Общий каркас сервисов (servicekit, C2/D3 плана улучшений) — верхним модулем.
+# Общий каркас сервисов (servicekit) — верхним модулем.
 COPY apps/common/servicekit.py /app/servicekit.py
 COPY apps/tts/app.py /app/app.py
 

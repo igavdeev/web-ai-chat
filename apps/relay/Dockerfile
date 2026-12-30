@@ -8,7 +8,7 @@
 # Этот контейнер работает в host-сети (network_mode: host), слушает адрес
 # docker0 172.17.0.1:9931 и пересылает запросы на 127.0.0.1:9931 (роутер),
 # подменяя Host-заголовок на 127.0.0.1:9931 (см. nginx.conf). После этого
-# URL Open WebUI http://host.docker.internal:9931/v1 работает как в плане.
+# URL Open WebUI http://host.docker.internal:9931/v1.
 #
 # В LAN наружу не торчит: 172.17.0.1 доступен только с самого хоста и из контейнеров.
 FROM nginx:alpine

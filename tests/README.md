@@ -1,4 +1,4 @@
-# Тесты (PLAN E1)
+# Тесты
 
 Смоук-тесты трёх приложений: `docgen`, `whisper`, `tts`. Тесты работают без
 контейнеров. httpx `ASGITransport` вызывает ASGI-приложения напрямую.
@@ -38,7 +38,7 @@ PYTHONPATH=tests/.deps python3 -m pytest
   пустой ввод, превышение `TTS_MAX_INPUT_CHARS`; 503 без модели; 200 WAV
   (проверка через `wave`); формы `/v1/models` и `/v1/voices`.
 
-## Линтинг (PLAN E1-lint)
+## Линтинг
 
 ruff (конфиг — `ruff.toml` в корне репозитория) по `apps/` и `tests/`:
 

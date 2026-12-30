@@ -1,4 +1,4 @@
-"""tts — сервис синтеза речи (этап 24 PLAN.md).
+"""tts — сервис синтеза речи.
 
 OpenAI-совместимый API поверх Piper (голос ru_RU-dmitri-medium):
 POST /v1/audio/speech ({model, voice, input} -> WAV-байты),
@@ -9,7 +9,7 @@ get_available_voices), поэтому для них продублированы
 Голосовая модель монтируется из data/tts/ только для чтения (TTS_MODEL_DIR);
 в рантайме ничего не скачивается.
 
-Каркас lifespan/health — общий servicekit (C2 плана улучшений): отсутствующая
+Каркас lifespan/health — общий servicekit: отсутствующая
 модель больше не роняет старт (RuntimeError), а деградирует сервис — /health
 и /v1/audio/speech отвечают 503 с причиной, контейнер остаётся жив и
 диагностируем.
@@ -40,7 +40,7 @@ MODEL_ID = VOICE_ID
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("tts")
 
-# Типизированное состояние и каркас загрузки (D3/C2: servicekit в apps/common).
+# Типизированное состояние и каркас загрузки (servicekit в apps/common).
 _state = ServiceState()
 # Синтез сериализуется: одна генерация за раз (лимиты конкурентности —
 # этап 27; для одного пользователя последовательной обработки достаточно).
@@ -52,7 +52,7 @@ def _load_voice() -> PiperVoice:
     if not os.path.exists(path):
         raise RuntimeError(
             f"Модель голоса не найдена: {path} "
-            "(ожидаемо монтирование data/tts/:/models:ro; контрольная сумма — в PLAN.md, этап 24)"
+            "(ожидаемо монтирование data/tts/:/models:ro)"
         )
     return PiperVoice.load(path)
 

@@ -1,7 +1,7 @@
 # RUNBOOK: Open WebUI + локальная модель
 
 Рабочий каталог: `~/projects/web-ai-chat`. Фактическая сборка описана в
-`docs/ARCHITECTURE.md`. История решений и этапов — в `docs/PLAN.md`.
+`docs/ARCHITECTURE.md`.
 
 ## 1. Запуск и остановка
 
@@ -32,7 +32,7 @@ docker compose down               # остановка (данные в ./data �
 
 Полный цикл `down` → `up` историю не теряет (проверено этапом 5).
 
-Зависимость от llama-swap (с 2026-12-24, `docs/PLAN-llama-swap.md`). Чат
+Зависимость от llama-swap (с 2026-12-24). Чат
 отвечает только пока активен `llama-swap.service` и слушает `127.0.0.1:9931`.
 Модели не прогреваются заранее: хук preload отключён в
 `~/projects/llama.cpp-launcher/config/llama-swap.yaml`. Модель стартует по
@@ -53,8 +53,7 @@ docker compose down               # остановка (данные в ./data �
 
 ВНИМАНИЕ: llama-роутер (`llama-router.sh start`) и llama-swap используют одну
 видеокарту и порт `127.0.0.1:9931`. Не запускай их одновременно. Миграция
-завершена 2026-12-24, роутер выведен из работы. Запуск роутера — это откат
-(см. `docs/PLAN-llama-swap.md`, «Механизм отката»).
+завершена 2026-12-24, роутер выведен из работы. Запуск роутера — это откат.
 
 ## 2. Доступ
 
@@ -79,14 +78,14 @@ BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose build docgen && docker compose u
 
   Образ `web-ai-chat-docgen:1.0` собирается из корневого контекста репозитория
   (dockerfile `apps/docgen/Dockerfile`). Общий каркас —
-  `apps/common/servicekit.py`, исключения — корневой `.dockerignore` (C2/D3
-  плана улучшений). Зависимости закреплены в
+  `apps/common/servicekit.py`, исключения — корневой `.dockerignore`.
+  Зависимости закреплены в
   `apps/docgen/requirements.lock.txt`. Интернет на этапе выполнения не нужен.
 
   Текущий закреплённый ID образа:
   `sha256:d6b5c859c3df653dc6f8d8a72c6979512cc130511d80db9c005e3be13d7baac3`.
-  Пересборка 30.12.2026: B2 — честные докстринги. Состав слоёв не менялся с
-  предыдущей пересборки того же дня `sha256:8bd8993930a3...` (D1/C2). Ещё
+  Пересборка 30.12.2026: честные докстринги. Состав слоёв не менялся с
+  предыдущей пересборки того же дня `sha256:8bd8993930a3...`. Ещё
   ранее — `sha256:c46791855abe...` (этап 34).
 
   Важно: BuildKit по умолчанию добавляет attestation-манифесты provenance.
@@ -131,12 +130,11 @@ docker compose build tts && docker compose up -d tts
 
   Образ `web-ai-chat-tts:1.0` собирается из корневого контекста репозитория
   (dockerfile `apps/tts/Dockerfile`). Общий каркас —
-  `apps/common/servicekit.py` (C2/D3). Зависимости закреплены в
+  `apps/common/servicekit.py`. Зависимости закреплены в
   `apps/tts/requirements.lock.txt` (`piper-tts==1.9.2`). Модель голоса
   `data/tts/` (~61 МБ, `ru_RU-dmitri-medium`) скачана заранее и монтируется
   только для чтения. При потере скачай её заново с HuggingFace (каталог
-  `rhasspy/piper-voices`); контрольные суммы зафиксированы в `docs/PLAN.md`
-  (этап 24). Отсутствующая модель не роняет старт (C2): `/health` и
+  `rhasspy/piper-voices`). Отсутствующая модель не роняет старт: `/health` и
   `/v1/audio/speech` отвечают 503 с причиной в теле, контейнер остаётся жив
   для диагностики.
 
@@ -211,8 +209,7 @@ cp ~/projects/llama.cpp-launcher/config/llama-swap.yaml /etc/systemd/system/llam
 ```
 
 Бинарник `~/projects/llama.cpp-launcher/bin/llama-swap` в копию не входит (вне
-каталога проекта). На новом хосте бери его из архива релиза (см.
-`docs/PLAN-llama-swap.md`, этап 1).
+каталога проекта). На новом хосте бери его из архива релиза.
 
 Если `tar` падает с «Отказано в доступе» на файлах внутри
 `data/openwebui/cache/` — часть кэша HF-моделей скачал контейнер от root (права
@@ -273,14 +270,14 @@ Valkey (`data/redis`) в восстановлении не участвует: �
 | `docker compose ps` — контейнер не healthy | Смотри `docker compose logs <сервис>`. У postgres/valkey/searxng есть healthcheck, у open-webui `start_period: 60s`. Подожди минуту после чистого старта |
 | Чат отвечает ошибкой подключения к модели | Проверь swap: `systemctl status llama-swap`, `curl -s http://127.0.0.1:9931/health`, `curl -s http://127.0.0.1:9931/v1/models`. Затем relay: `docker compose exec open-webui python3 -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:9931/v1/models').read()[:200])"` |
 | В чате нет инструментов поиска/анализа | В БД должно быть `web.search.enable=true` (админка → Настройки → Веб-поиск). Модель должна поддерживать tool calling |
-| Модель в чате сменилась не на ту / долгий первый ответ | Смена модели в выпадающем списке = llama-swap: выгрузка текущей + загрузка новой (5–84 с в зависимости от модели — замеры в `docs/PLAN-llama-swap.md`, этап 3; кэш промптов сбрасывается). Верни активную модель вручную. Сервис общий с CLI-сессиями (cc-proxy) — переключение в чате влияет и на них |
+| Модель в чате сменилась не на ту / долгий первый ответ | Смена модели в выпадающем списке = llama-swap: выгрузка текущей + загрузка новой (5–84 с в зависимости от модели; кэш промптов сбрасывается). Верни активную модель вручную. Сервис общий с CLI-сессиями (cc-proxy) — переключение в чате влияет и на них |
 | Загрузка аудио/видео не транскрибируется | С этапа 35 (2026-12-29) транскрибирует внешний GPU-контейнер `whisper` (раздел 10). В БД: `audio.stt.engine=openai`, `audio.stt.openai.api_base_url=http://host.docker.internal:9931/upstream/whisper/v1`, `audio.stt.supported_content_types = ["audio/*", "video/*"]`. Проверь: живость swap (`/running` — модель `whisper` стартует по запросу), контейнер `docker ps --filter name=web-ai-chat-whisper`, модель на месте (`data/whisper/models/large-v3-turbo`). Локальный whisper в OWUI (`data/openwebui/cache/whisper/models`, модель `small`) с этапа 35 не используется. Учти: для mp4 при `video_input=true` приоритет у кадрового пути (модель видит кадры), транскрипт внедряется для mkv/mp3 и других нетипичных для vision контейнеров |
 | Транскрибация очень медленная / зависает на длинной записи | Таймауты цепочки: OWUI `AIOHTTP_CLIENT_TIMEOUT=3600` (compose, этап 35), релей 3600 с. Холодный старт whisper ~10–20 с (загрузка large-v3-turbo на GPU) + выгрузка/возврат LLM swap'ом. Скорость: large-v3-turbo fp16 на RTX 3090 — замеренный RTF ~0,07 (98 с аудио → 7 с; час аудио ≈ 4–5 мин), против ~0,33 у локального `small` на CPU |
 | Ошибка вида «HF_HUB_OFFLINE» / модель не скачана | Контейнер работает в `OFFLINE_MODE=true` и в интернет не выйдет. Положи файлы в `data/openwebui/cache/` на хосте заранее |
 | docling не healthy / документы не читаются | Первый старт до ~90 с; `docker compose logs docling`. В БД должно быть `rag.content_extraction_engine=docling`. Текст (.txt/.log и т.п.) читает встроенный загрузчик OWUI, не Docling |
 | Генерация документов не срабатывает | Проверь живость: `curl -s http://127.0.0.1:8090/health`; `docker compose logs docgen`. Проверь регистрацию MCP-сервера в БД: `docker compose exec postgres psql -U webui -d openwebui -c "SELECT value FROM config WHERE key='tool_server.connections';"` |
 | Ссылка `/gen/...` отдаёт 403 | Ссылка просрочена (24 ч) или изменён `DOCGEN_SIGNING_KEY`. Перегенерируй файл вызовом инструмента в чате (раздел 3) |
-| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверь `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui`. Если tts не healthy, а `/health` отвечает 503 — модель голоса не найдена в `data/tts/` (деградация C2: старт не падает, причина — в теле 503 и в логах контейнера). Проверь монтирование `./data/tts:/models:ro` и наличие `ru_RU-dmitri-medium.onnx`. Если в логах ffmpeg `Error opening output ... No such file or directory` — удалён каталог кэша речи, пересоздай `mkdir -p` (раздел 4) |
+| Озвучивание не работает (нет mp3, ошибка воспроизведения) | Проверь `audio.tts.engine=openai` и `audio.tts.openai.api_base_url=http://tts:8000/v1` в таблице `config`; живость tts — раздел 4; `docker compose logs tts open-webui`. Если tts не healthy, а `/health` отвечает 503 — модель голоса не найдена в `data/tts/` (деградация: старт не падает, причина — в теле 503 и в логах контейнера). Проверь монтирование `./data/tts:/models:ro` и наличие `ru_RU-dmitri-medium.onnx`. Если в логах ffmpeg `Error opening output ... No such file or directory` — удалён каталог кэша речи, пересоздай `mkdir -p` (раздел 4) |
 | Транскрипт не на русском / язык определён неверно | С этапа 35 язык форсирует сервер whisper: `WHISPER_LANGUAGE=ru` — дефолт образа `web-ai-chat-whisper:1.0` (применяется, когда запрос не несёт language). Env `WHISPER_LANGUAGE` у open-webui (этап 26) с этапом 35 не действует — сохранён для отката на локальный whisper |
 | Caddy не проксирует | На хосте: `systemctl status caddy`, конфиг `/etc/caddy/Caddyfile`, лог `/var/log/caddy/chat.log` |
 | При загрузке файла ошибка «File size should not exceed N MB» | Лимит OWUI хранится в БД: таблица `config`, ключ `rag.file.max_size` (МБ; перекрывает env `FILE_MAX_SIZE`). Правка: `docker compose exec postgres psql -U webui -d openwebui -c "UPDATE config SET value='500' WHERE key='rag.file.max_size';"` и `docker compose restart open-webui`. Цепочка потолков: OWUI 500 МБ (2026-12-29) → relay nginx `client_max_body_size 500m` (`apps/relay/nginx.conf`) → Caddy `request_body max_size 2GB` |
@@ -345,7 +342,7 @@ ComfyUI (в swap по умолчанию одна модель за раз). П�
 - Веса: `data/comfyui/models/` (~18,2 ГБ: `flux1-schnell-Q8_0.gguf`,
   `t5xxl_fp8_e4m3fn.safetensors`, `clip_l.safetensors`, `ae.safetensors`) —
   в образ не запечены и в бэкап не входят (скачиваются заново; контрольные
-  размеры — PLAN.md, этап 31).
+  размеры — см. ARCHITECTURE, раздел 5).
 - Workflow: источник — `apps/comfyui/workflows/flux-schnell-txt2img.json`
   (UnetLoaderGGUF → DualCLIPLoader (flux) → VAELoader → KSampler: 4 шага,
   cfg 1.0, euler/simple, 1024×1024). Рабочая копия, которую шлёт OWUI, — в БД:
@@ -396,7 +393,7 @@ docker ps --filter name=web-ai-chat-comfyui    # контейнер живёт �
 
 ## 10. Транскрибация речи: whisper под управлением llama-swap
 
-С 2026-12-29 (этап 35 PLAN.md) транскрибация вынесена из встроенного
+С 2026-12-29 транскрибация вынесена из встроенного
 faster-whisper контейнера OWUI (CPU, модель `small`) в GPU-контейнер
 `web-ai-chat-whisper` (faster-whisper 1.2.1, large-v3-turbo fp16) под
 управлением llama-swap (модель `whisper` в
@@ -423,7 +420,7 @@ ct2-репозитория turbo нет) — в рантайме ничего н
 локального `small` на CPU).
 
 Образ: `docker build -t web-ai-chat-whisper:1.0 -f apps/whisper/Dockerfile .`
-(контекст — корень репозитория, как у docgen/tts — C2/D3; конвенции как у
+(контекст — корень репозитория, как у docgen/tts; конвенции как у
 tts/docgen/comfyui: uid 1000, cap_drop ALL, no-new-privileges, cpuset узла 0);
 снимок зависимостей — `apps/whisper/requirements.lock.txt` (av и ctranslate2
 закреплены по версиям живого контейнера OWUI: av 19.x ломает faster-whisper

@@ -1,12 +1,12 @@
-# docgen — песочница генерации документов (этапы 18–19 PLAN.md).
+# docgen — песочница генерации документов.
 # Образ собирается локально из корневого контекста репозитория
-# (docker build -f apps/docgen/Dockerfile .; C2/D3: общий каркас
+# (docker build -f apps/docgen/Dockerfile .; общий каркас
 # apps/common/servicekit.py, исключения — корневой .dockerignore) и
-# закрепляется по ID образа (см. запись этапа 19 в PLAN.md); снимок
+# закрепляется по ID образа; снимок
 # зависимостей — apps/docgen/requirements.lock.txt.
 # Загрузки в сети на этапе выполнения не нужны: зависимости и шрифты запечены
 # сюда при сборке; контейнер при этом не изолирован от сети — исходящий трафик
-# на уровне сети не ограничен (план улучшений B2).
+# на уровне сети не ограничен.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,7 +23,7 @@ RUN apt-get update \
 COPY apps/docgen/requirements.lock.txt /app/requirements.lock.txt
 RUN pip install --no-cache-dir -r requirements.lock.txt
 
-# Общий каркас сервисов (servicekit, C2/D3 плана улучшений) — верхним модулем.
+# Общий каркас сервисов (servicekit) — верхним модулем.
 COPY apps/common/servicekit.py /app/servicekit.py
 COPY apps/docgen/docgen /app/docgen
 

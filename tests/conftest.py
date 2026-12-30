@@ -1,4 +1,4 @@
-"""Общая настройка тестов (PLAN E1).
+"""Общая настройка тестов.
 
 Зависимости ставятся в tests/.deps (pip --target, системный Python не
 трогается); тяжёлые модели (faster-whisper, piper-tts) подменяются заглушками —
@@ -19,7 +19,7 @@ DEPS = REPO / "tests" / ".deps"
 if str(DEPS) not in sys.path:
     sys.path.insert(0, str(DEPS))
 
-# apps/common — общий каркас сервисов (servicekit, C2/D3 плана улучшений):
+# apps/common — общий каркас сервисов (servicekit):
 # app.py сервисов импортируют его как верхний модуль (в образах — /app/servicekit.py).
 if str(REPO / "apps" / "common") not in sys.path:
     sys.path.insert(0, str(REPO / "apps" / "common"))
@@ -54,7 +54,7 @@ def _load_app(module_name: str, rel_path: str):
     return module
 
 
-# docgen — пакет apps/docgen/docgen (D1 плана улучшений): apps/docgen добавляется
+# docgen — пакет apps/docgen/docgen: apps/docgen добавляется
 # в sys.path, модуль импортируется после настройки окружения (config читает
 # переменные при импорте).
 if str(REPO / "apps" / "docgen") not in sys.path:

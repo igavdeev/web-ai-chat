@@ -1,4 +1,4 @@
-# whisper — сервис транскрибации речи на GPU (этап 35 PLAN.md).
+# whisper — сервис транскрибации речи на GPU.
 #
 # OpenAI-совместимый эндпоинт POST /v1/audio/transcriptions (multipart: file,
 # model, language, response_format) — именно такой запрос шлёт OWUI при
@@ -36,8 +36,8 @@ MAX_UPLOAD_BYTES = int(os.getenv("WHISPER_MAX_UPLOAD_BYTES", str(10 * 1024 * 102
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("whisper")
 
-# Типизированное состояние (D3 плана улучшений): флаг готовности, текст
-# ошибки загрузки и модель; каркас lifespan/health — общий servicekit (C2).
+# Типизированное состояние: флаг готовности, текст
+# ошибки загрузки и модель; каркас lifespan/health — общий servicekit.
 _state = ServiceState()
 
 

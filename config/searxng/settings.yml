@@ -1,7 +1,7 @@
 use_default_settings: true
 
 server:
-  # Лимитер включён (требование плана).
+  # Лимитер включён.
   limiter: true
   image_proxy: false
 

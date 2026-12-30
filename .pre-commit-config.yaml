@@ -1,4 +1,4 @@
-# Pre-commit hooks (PLAN E1-lint): ruff check + форматирование.
+# Pre-commit hooks: ruff check + форматирование.
 # Активация на машине: pip install pre-commit && pre-commit install
 # Ручной запуск без хука: tests/.deps/bin/ruff check apps tests
 #                        tests/.deps/bin/ruff format --check apps tests

@@ -1,10 +1,10 @@
-# whisper — транскрибация речи на GPU (этап 35 PLAN.md).
+# whisper — транскрибация речи на GPU.
 # Локальная сборка из корневого контекста репозитория
-# (docker build -f apps/whisper/Dockerfile .; C2/D3: общий каркас
+# (docker build -f apps/whisper/Dockerfile .; общий каркас
 # apps/common/servicekit.py, исключения — корневой .dockerignore), образ
 # закрепляется по тегу web-ai-chat-whisper:1.0; модель в образ не запекается — монтируется из
 # data/whisper/models только для чтения (WHISPER_MODEL_DIR=/models), в
-# рантайме ничего не скачивается (модель предзагружена один раз, см. PLAN.md).
+# рантайме ничего не скачивается (модель предзагружена один раз).
 # CUDA: колёса ctranslate2 CUDA не несут — cuBLAS и cuDNN 9 ставятся
 # колёсами NVIDIA, каталоги их библиотек добавлены в LD_LIBRARY_PATH.
 FROM python:3.12-slim
@@ -18,7 +18,7 @@ WORKDIR /app
 COPY apps/whisper/requirements.lock.txt /app/requirements.lock.txt
 RUN pip install --no-cache-dir -r requirements.lock.txt
 
-# Общий каркас сервисов (servicekit, C2/D3 плана улучшений) — верхним модулем.
+# Общий каркас сервисов (servicekit) — верхним модулем.
 COPY apps/common/servicekit.py /app/servicekit.py
 COPY apps/whisper/app.py /app/app.py
 

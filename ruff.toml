@@ -1,4 +1,4 @@
-# Конфигурация ruff (PLAN E1-lint).
+# Конфигурация ruff.
 # Запуск: tests/.deps/bin/ruff check apps tests
 #         tests/.deps/bin/ruff format --check apps tests
 # Установка зависимостей: python3 -m pip install --target tests/.deps ruff
