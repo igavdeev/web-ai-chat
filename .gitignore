@@ -10,6 +10,12 @@ backups/
 # Кэш байт-кода Python (локальные сборки apps/) — не коммитить
 __pycache__/
 
+# Зависимости тестов, установленные через pip --target (PLAN E1) — не коммитить
+tests/.deps/
+
+# Кэш pytest — не коммитить
+.pytest_cache/
+
 # Логи и PID-файлы ручной сборки llama-swap (этап миграции, docs/PLAN-llama-swap.md)
 logs/
 run/

@@ -209,9 +209,21 @@ docgen, tts, whisper решают одну задачу (загрузить мо
 Для 1300+ строк прикладного кода и 13 MCP-инструментов это главный долг —
 каждый баг раздела A ловился бы smoke-набором.
 
-- [ ] E1. pytest + httpx `ASGITransport`: по smoke-кейсу на эндпоинт/docgen-инструмент
+- [x] E1. pytest + httpx `ASGITransport`: по smoke-кейсу на эндпоинт/docgen-инструмент
       (генерация всех 5 форматов; редактирование; HMAC-ссылки: верный / подделанный /
       просроченный токен; загрузка без источника; превышение лимита).
+      Выполнено 30.12.2026: `tests/` (conftest + 3 файла, 25 тестов) — без контейнеров,
+      тяжёлые ML-пакеты (`faster_whisper`, `piper_tts`) подменены заглушками в
+      `sys.modules`, зависимости — через `pip install --target tests/.deps`
+      (`tests/requirements-test.txt`, в `.gitignore`). Покрыто: docgen — все 5 форматов
+      с проверкой содержимого, дубли имён (суффикс `-2`), правки docx/txt, ошибки
+      «нет источника»/«два источника», HMAC-ссылки (верный/подделанный/просроченный/
+      без токена/имя вне `SAFE_NAME_RE`); whisper — 503/400/422/413/200 (text/json/
+      verbose_json), удаление temp-файла при 413; tts — 400/503/200 WAV, `/v1/models`,
+      `/v1/voices`. Нюанс: MCP-сценарий docgen — один тест (lifespan поднимает anyio
+      task group менеджера сессий; повторный вход с новым event loop и выход из cancel
+      scope в чужой задаче невозможны). Проверка: `PYTHONPATH=tests/.deps python3 -m pytest`
+      → `25 passed`. Инструкция — `tests/README.md`.
 - [ ] E1-lint: ruff (+ форматирование) по трём app.py; запуск перед коммитами (pre-commit или CI).
 
 ### E2. Мелочи
