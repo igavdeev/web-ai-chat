@@ -56,7 +56,7 @@ docker compose down               # остановка (данные в ./data �
 
 ```bash
 cd ~/projects/web-ai-chat
-docker compose build docgen && docker compose up -d docgen
+BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose build docgen && docker compose up -d docgen
 ```
 
   Образ `web-ai-chat-docgen:1.0` собирается из корневого контекста репозитория
@@ -64,9 +64,16 @@ docker compose build docgen && docker compose up -d docgen
   `apps/common/servicekit.py`, исключения — корневой `.dockerignore`);
   зависимости закреплены в `apps/docgen/requirements.lock.txt`, интернет на
   этапе выполнения не нужен.
-  Текущий закреплённый ID образа: `sha256:8bd8993930a3e24a34c5e3cd15b1fcf00507614f52cd0560a4b3a86014a2453b`
-  (пересборка 2026-12-30: пакет `docgen/` (D1) и каркас servicekit (C2/D3);
-  предыдущий ID `sha256:c46791855abe...` — этап 34).
+  Текущий закреплённый ID образа: `sha256:d6b5c859c3df653dc6f8d8a72c6979512cc130511d80db9c005e3be13d7baac3`
+  (пересборка 30.12.2026: B2 — честные докстринги; состав слоёв не менялся с
+  предыдущей пересборки того же дня `sha256:8bd8993930a3...` (D1/C2); ещё ранее
+  `sha256:c46791855abe...` — этап 34).
+  Важно: BuildKit по умолчанию добавляет attestation-манифесты provenance — при
+  этом ID образа меняется при каждой пересборке даже с полностью закэшированными
+  слоями. Префикс `BUILDX_NO_DEFAULT_ATTESTATIONS=1` делает ID воспроизводимым
+  (проверено: `docker compose build` и `docker build` — два запуска подряд, один
+  и тот же ID); то же применимо к пересборке tts/whisper/comfyui, если нужно
+  сохранить закреплённый ID стабильным.
 
 - Правка существующих документов (этап 34, 2026-12-29): инструменты `edit_docx`,
   `edit_xlsx`, `edit_pptx`, `edit_pdf`, `edit_txt`. Вход — существующий файл
