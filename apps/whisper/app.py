@@ -14,7 +14,6 @@
 # фильтр — пропускание тишины, выигрыш на длинных аудио с паузами.
 import logging
 import os
-import shutil
 import tempfile
 from contextlib import asynccontextmanager
 
@@ -29,6 +28,9 @@ LANGUAGE = os.getenv("WHISPER_LANGUAGE", "ru")  # пустая строка = а
 BATCH_SIZE = int(os.getenv("WHISPER_BATCH_SIZE", "8"))
 VAD_FILTER = os.getenv("WHISPER_VAD_FILTER", "true").lower() in ("1", "true", "yes")
 MODEL_DIR = os.getenv("WHISPER_MODEL_DIR", "/models")
+# Лимит загрузки (по образцу docgen): без него произвольный multipart-поток
+# мог бы заполнить tmpfs/диск до записи temp-файла транскрипции
+MAX_UPLOAD_BYTES = int(os.getenv("WHISPER_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("whisper")
@@ -87,12 +89,27 @@ def transcriptions(
     if response_format not in ("text", "json", "verbose_json"):
         raise HTTPException(status_code=400, detail=f"unsupported response_format: {response_format}")
 
+    # Проверка до записи temp-файла: starlette уже знает размер части multipart
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"file too large: {file.size} > {MAX_UPLOAD_BYTES} bytes",
+        )
     lang = (language or LANGUAGE or "").strip() or None
     suffix = os.path.splitext(file.filename or "")[1] or ".audio"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        path = tmp.name
+    path = None
     try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            path = tmp.name  # имя фиксируем сразу — finally удалит и при 413
+            written = 0
+            while chunk := file.file.read(1024 * 1024):
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"file too large: > {MAX_UPLOAD_BYTES} bytes",
+                    )
+                tmp.write(chunk)
         segments, info = _state["model"].transcribe(
             path,
             language=lang,
@@ -104,7 +121,8 @@ def transcriptions(
         seg_list = list(segments)  # генератор уже прочитан — материализуем сразу
         text = "".join(seg.text for seg in seg_list).strip()
     finally:
-        os.unlink(path)
+        if path:
+            os.unlink(path)
 
     log.info("transcribed %s: lang=%s p=%.2f chars=%d", file.filename, info.language, info.language_probability, len(text))
     if response_format == "text":

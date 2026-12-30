@@ -29,7 +29,7 @@ flowchart TD
     subgraph ai["Сеть ai (bridge)"]
         pg["postgres (pgvector/pgvector:1.0.0-pg19) — история чатов, настройки, RAG-векторы"]
         vk["valkey (valkey/valkey:9-alpine) — кэш, WebSocket (pub/sub, канал socketio)"]
-        sx["searxng (searxng/searxng:latest) — веб-поиск, без внешних API-ключей"]
+        sx["searxng (searxng/searxng:2026.12.26-34c191342) — веб-поиск, без внешних API-ключей"]
         dl["docling (docling-serve v1.43.0; 5001 только внутри сети ai) — конвертация docx/xlsx/pptx/pdf → markdown"]
         docgen["docgen (локальная сборка apps/docgen; 127.0.0.1:8090 + сеть ai)<br>MCP-сервер /mcp: генерация docx/xlsx/pptx/pdf/txt; файлы в ./data/gen"]
         tts["tts (локальная сборка apps/tts; порты не публикуются, только сеть ai)<br>Piper ru_RU-dmitri-medium: POST /v1/audio/speech (OpenAI-совместимый API)"]
@@ -56,7 +56,7 @@ flowchart TD
 |---|---|---|---|---|
 | postgres | `pgvector/pgvector:1.0.0-pg19` | bridge `ai` | 5432 (внутренний) | история чатов, RAG, конфиг OWUI |
 | valkey | `valkey/valkey:9-alpine` | bridge `ai` | 6379 (внутренний) | кэш, WebSocket-шина (`WEBSOCKET_MANAGER=redis`, db 1) |
-| searxng | `searxng/searxng:latest` | bridge `ai` | 8080 (внутренний) | веб-поиск (`http://searxng:8080/search?q=<query>&format=json`) |
+| searxng | `searxng/searxng:2026.12.26-34c191342` (закреплён тегом релиза) | bridge `ai` | 8080 (внутренний) | веб-поиск (`http://searxng:8080/search?q=<query>&format=json`) |
 | llm-relay | сборка `./apps/relay` (nginx:alpine) | host | 172.17.0.1:9931 | ретрансляция к llama-swap с подменой Host |
 | docling | `ghcr.io/docling-project/docling-serve:${DOCLING_VERSION:-v1.43.0}` (закреплён релизным тегом) | bridge `ai` | 5001 (внутренний) | конвертация docx/xlsx/pptx/pdf → markdown (раздел 13) |
 | docgen | локальная сборка `./apps/docgen` (`web-ai-chat-docgen:1.0`) | bridge `ai` | 127.0.0.1:8090→8090 | песочница генерации документов по MCP (раздел 14) |
@@ -253,6 +253,12 @@ GPU-контейнеры `comfyui` и `whisper` в compose не входят —
   (env — только дефолты базового образа; монтирование — только модель, ro);
   вход ограничен `TTS_MAX_INPUT_CHARS` (20000 знаков, 400 при превышении),
   синтез сериализован (один воркер uvicorn + `threading.Lock`) — этап 27.
+- GPU-контейнеры `whisper` и `comfyui` (запускаются llama-swap, раздел 14)
+  изолированы тем же набором: `--cap-drop ALL`, `no-new-privileges`, публикация
+  порта только на loopback (`-p 127.0.0.1:${PORT}`); у whisper дополнительно
+  `--read-only` + `--tmpfs /tmp`, каталог модели монтируется `:ro` (PLAN
+  B1/B3, 2026-12-30); у comfyui запись возможна только в смонтированные
+  `data/comfyui/*`.
 - Наружу из stacks торчит только 443 (Caddy) + loopback 3000 и loopback 8090 (docgen);
   postgres/valkey/searxng/docling/tts наружу не опубликованы; llama-swap слушает
   только loopback `127.0.0.1:9931` (доступ из контейнеров — через llm-relay).
@@ -477,5 +483,6 @@ VRAM 22,4–22,7 ГиБ при `ctx-size 131072`.
 - Порты: контейнер слушает 8188 внутри; доступ — только через swap и релей.
   НАХОДКА (2026-12-29, этап 33): `cmd` в конфиге swap использует `-p ${PORT}:8188`
   без адреса — docker биндит 0.0.0.0, т.е. во время жизни контейнера (генерация
-  + TTL) порт доступен из LAN, хотя у ComfyUI нет аутентификации. Исправление —
-  `-p 127.0.0.1:${PORT}:8188` (и аналогично у `whisper`).
+  + TTL) порт доступен из LAN, хотя у ComfyUI нет аутентификации. Исправлено
+  2026-12-30 (PLAN B1): в конфиге swap — `-p 127.0.0.1:${PORT}:8188` (и аналогично
+  у `whisper`); вступит в силу при следующем запуске контейнеров через swap.

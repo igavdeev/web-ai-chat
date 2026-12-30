@@ -6,7 +6,12 @@
 # образ фиксируется по тегу web-ai-chat-comfyui:1.0 (дайджест — в PLAN.md).
 # Изоляция: только сеть ai; порт 8188 наружу НЕ публикуется (в ComfyUI нет
 # аутентификации); данные — ./data/comfyui на хосте.
-FROM python:3.12-slim
+#
+# Многоуровневая сборка (C4): компилятор и git остаются в builder-стадии,
+# в итоговый образ попадают только рантайм-библиотеки и установленные
+# python-пакеты. Инструкции builder-стадии сохранены побайтово прежними —
+# слои pip-установки переиспользуют кэш предыдущей сборки.
+FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -36,6 +41,29 @@ RUN git clone --depth 1 --branch stable \
     && git -C custom_nodes/ComfyUI-GGUF checkout \
         c09b4b799b44efcc69d3b13ff1acad5a882c0d62 \
     && pip install --no-cache-dir -r custom_nodes/ComfyUI-GGUF/requirements.txt
+
+# ---------------------------------------------------------------------------
+# Итоговый образ: без git и build-essential, только рантайм-библиотеки.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# libgl1/libglib2.0-0 — OpenGL (kornia, PyOpenGL) и Pillow в рантайме.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Установленные пакеты и консольные скрипты — из builder-стадии (тот же
+# python 3.12, пути совпадают). Ownership root не меняем: pip-пакеты в
+# рантайме не пишутся (PYTHONDONTWRITEBYTECODE=1), конвенция прежняя.
+COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --from=builder /usr/local/bin /usr/local/bin
+COPY --from=builder /comfyui /comfyui
+# CMD использует относительный путь main.py — рабочий каталог обязателен
+WORKDIR /comfyui
 
 # Не-root пользователь uid 1000 — совпадает с пользователем хоста igavdeev,
 # поэтому bind mount ./data/comfyui/{models,input,output,user} доступен записи

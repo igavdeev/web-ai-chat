@@ -148,7 +148,13 @@ def _resolve_name(requested: str, ext: str) -> str:
     """Имя файла в /gen: модель может передать кириллицу или мусор — тогда
     используется заменное имя; расширение приводится к ext; при пересечении
     с существующим файлом добавляется суффикс -2, -3, ... (старые ссылки не
-    должны начать отдавать новый файл)."""
+    должны начать отдавать новый файл).
+
+    Выбор имени атомарен: файл резервируется через O_CREAT|O_EXCL, поэтому два
+    одновременных вызова с одинаковым именем получают разные имена и не
+    перезаписывают друг друга. Зарезервированный файл затем перезаписывается
+    инструментом; если генерация упала — в /gen остаётся пустая заглушка, её
+    удалит периодическая автоочистка."""
     name = (requested or "").strip()
     if not SAFE_NAME_RE.fullmatch(name):
         name = ""
@@ -157,12 +163,18 @@ def _resolve_name(requested: str, ext: str) -> str:
         stem = stem or "document"
     candidate = f"{stem}{ext}"
     counter = 2
-    while (GEN_DIR / candidate).exists():
-        candidate = f"{stem}-{counter}{ext}"
-        counter += 1
-        if counter > 1000:
-            raise ValueError("Слишком много файлов с таким именем — укажите другое имя")
-    return candidate
+    while True:
+        path = GEN_DIR / candidate
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            candidate = f"{stem}-{counter}{ext}"
+            counter += 1
+            if counter > 1000:
+                raise ValueError("Слишком много файлов с таким именем — укажите другое имя")
+            continue
+        os.close(fd)
+        return candidate
 
 
 def _check_text(value: str, limit: int, what: str) -> str:

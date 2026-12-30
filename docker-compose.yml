@@ -55,7 +55,9 @@ services:
         max-file: "5"
 
   searxng:
-    image: docker.io/searxng/searxng:${SEARXNG_VERSION:-latest}
+    # Тег закреплён (политика проекта «образы пиннить»); digest совпадает с
+    # digest рабочего локального образа latest на момент закрепления (30.12.2026)
+    image: docker.io/searxng/searxng:${SEARXNG_VERSION:-2026.12.26-34c191342}
     restart: no
     cpuset: "8-15,24-31"
     networks: [ai]
